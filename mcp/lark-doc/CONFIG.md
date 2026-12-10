@@ -62,7 +62,7 @@ deploy/python/.venv/bin/python scripts/mcp_server.py --transport http --host 127
 | 配置 | 必需 | 说明 |
 |-|-|-|
 | `LARK_MCP_AUTH_MODE` | 公网必需 | ChatGPT/Claude 使用 `github`；支持自定义 Bearer 的客户端可使用 `token` |
-| `LARK_MCP_BASE_URL` | OAuth 必需 | MCP 的公开 HTTPS origin，部署前将 `{your-domain}` 替换为实际域名 |
+| `LARK_MCP_BASE_URL` | OAuth 及大图上传必需 | MCP 的公开 HTTPS origin，部署前将 `{your-domain}` 替换为实际域名；`token` 模式如需使用 `create_media_upload` 也须配置 |
 | `LARK_MCP_GITHUB_CLIENT_ID` | OAuth 必需 | GitHub OAuth App Client ID |
 | `LARK_MCP_GITHUB_CLIENT_SECRET` | OAuth 必需 | GitHub OAuth App Client Secret |
 | `LARK_MCP_GITHUB_USERS` | OAuth 必需 | 允许访问的 GitHub 登录名，逗号分隔且不区分大小写 |
@@ -75,7 +75,7 @@ deploy/python/.venv/bin/python scripts/mcp_server.py --transport http --host 127
 | TLS 证书与私钥 | 直接公网模式必需 | 通过 `--tls-cert`、`--tls-key` 传入 |
 | `--allow-unauthenticated` | 仅本地开发 | HTTP 传输未配置认证时默认拒绝启动；该开关是唯一的豁免，不要用于任何被反向代理的实例 |
 
-固定边界：单批 100 项、每项正文 10 MiB、媒体 20 MiB、每次 `lark-cli` 60 秒；Nginx 另有限制单个请求体大小。批量请求还需按请求总大小拆分。
+固定边界：单批 100 项、每项正文 10 MiB、媒体 20 MiB、每次 `lark-cli` 60 秒；`create_media_upload` 每次最多 50 项，上传链接 10 分钟有效且只能使用一次。Nginx 另有限制单个请求体大小（模板为 32 MiB，同时覆盖 20 MiB 原始 `PUT` 与其 base64 编码）；若改用其他反向代理，须设置不低于该值的上限并代理 `/media/upload/` 路径。批量请求还需按请求总大小拆分。
 
 ## 6. 远程客户端 OAuth
 
@@ -98,9 +98,7 @@ Claude.ai、Claude Desktop、移动端和 Cowork 使用 OAuth 回调 `https://cl
 
 WorkBuddy 的 Custom MCP 使用固定回调 URI `workbuddy://workbuddy/mcp/custom-mcp%3Alark-doc/oauth/callback`；服务已将该精确 URI 加入 OAuth 白名单。添加连接器后按 WorkBuddy 的 GitHub 授权流程完成登录。
 
-Grok 自定义连接器使用固定回调 URI `https://grok.com/connectors-oauth-exchange-code/`；服务已将该精确 URI（包括末尾 `/`）加入 OAuth 白名单。
-
-Gemini 网页版自定义 MCP 同样填写公开 HTTPS `/mcp` 地址，并完成 GitHub 授权。回调范围和排查步骤见[运行手册的 Gemini 接入说明](../DEPLOYMENT.md#61-gemini-网页版)。
+Claude、ChatGPT／Codex、Gemini、Antigravity、Grok、Cursor 等客户端的回调由六个服务共用的[客户端回调白名单](../DEPLOYMENT.md#61-客户端回调白名单)统一管理。新增客户端时先在该白名单和 `mcp/tests/test_oauth_clients.py` 中加入它的完整回调集合。
 
 Claude Code 直接添加远程 HTTP MCP；它会发现 OAuth 并在 `/mcp` 中引导认证：
 
@@ -148,6 +146,8 @@ codex mcp add lark-doc \
 
 部署验收按运行手册：未认证请求应返回 `401`；已认证的普通浏览器 GET 仍可能因 Accept 头不符合协议而返回 `406`；用已授权客户端列出工具并对测试文档做一次真实读写。
 
+媒体上传先做无凭据检查：`curl -sS -X PUT --data-binary x https://{your-domain}/media/upload/invalid` 应返回 `404` 与 `invalid_or_expired_upload_token`，说明路由已经过反向代理到达服务。再用已授权客户端调用 `create_media_upload` 申请一个链接，`PUT` 一张测试图片后，以返回的 `upload_id` 调用 `insert_media` 写入测试文档并回读确认；同一链接再次上传应被拒绝。
+
 评论功能单独使用已有评论的测试文档做只读验收。调用 `list_document_comments`，传入文档或 Wiki URL、`solved_status=all` 和较小的 `page_size`，检查返回的评论正文、引用与定位字段。若 `has_more=true`，用 `page_token` 读取下一页。选择一条评论的 `comment_id`，用 `list_document_comment_replies` 核对首条消息与原评论是否一致。调用 `batch_pull(include_comments=true)` 检查随文返回的评论内容。
 
 ## 10. MCP 工具
@@ -172,7 +172,8 @@ codex mcp add lark-doc \
 - `create_wiki_node`：在指定 Wiki 空间根目录或父节点下创建空白 Docx 页面。
 - `create_wiki_space`：创建 Wiki 空间。
 - `scan_document_assets`：在服务器端扫描飞书文档完整 XML，只返回图片和画板元数据、token 与数量。
-- `insert_media`：从 base64 插入图片或附件并删除本地载荷。lark-cli 只能追加到文末；传 `after_block_id` 时再用 `block_move_after` 移到该块之后（`0` 为文档开头）。移动失败时报 `media_inserted_not_moved`，只重试移动，不要重传。
+- `create_media_upload`：批量申请一次性 HTTP `PUT` 上传链接（每次最多 50 项，单文件上限 20 MiB，10 分钟有效，上传一次即失效，无需暴露 MCP 主凭据）。客户端直接 `PUT --data-binary @<file> <upload_url>` 后，将返回的 `upload_id` 传给 `insert_media` 即可避免大图经由 LLM 传 Base64。
+- `insert_media`：支持三种互斥来源——`upload_id`（推荐，配合 `create_media_upload` 传本地大图）、`source_url`（服务端经 SSRF 校验后直接流式拉取公网 HTTPS 链接）、`content_base64`（适合极小载荷），并在写入后删除本地暂存载荷。支持可选 `align`（`left`/`center`/`right`，仅图片有效）。lark-cli 只能追加到文末；传 `after_block_id` 时再用 `block_move_after` 移到该块之后（`0` 为文档开头）。移动失败时报 `media_inserted_not_moved`，只重试移动，不要重传。
 - `whiteboard_query`、`whiteboard_update`：读取和更新飞书画板。
 
 ### 10.1. 写入约定
