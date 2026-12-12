@@ -1,0 +1,12 @@
+{
+  "markers": {
+    "pyproject.toml":"python", "requirements.txt":"python",
+    "package.json":"node", "SKILL.md":"skill", "go.mod":"go",
+    "Cargo.toml":"rust", "pom.xml":"java", "build.gradle":"java",
+    "build.gradle.kts":"java", "Dockerfile":"container",
+    "compose.yaml":"container", "docker-compose.yml":"container"
+  },
+  "ignore":[".git",".venv","venv","node_modules","__pycache__","dist","build","target","vendor",".pytest_cache"],
+  "excluded":[],
+  "project_ratio":0.30, "file_ratio":0.30, "min_files":20, "coverage_drop":0.10
+}
