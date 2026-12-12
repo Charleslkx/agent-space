@@ -28,4 +28,12 @@
 │   └── tests
 └── vscode
     └── codex-new-agent-button
+        ├── LICENSE
+        ├── README.md
+        ├── codex-new-agent-button-0.0.14.vsix
+        ├── extension.js
+        ├── package.json
+        ├── resources
+        └── test
+            └── resume.test.js
 ```
