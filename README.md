@@ -1,5 +1,10 @@
 ```text
 .
+├── .github
+│   ├── policy.json
+│   ├── quality.py
+│   └── workflows
+│       └── quality.yml
 ├── .gitignore
 ├── AGENTS.md
 ├── README.md
