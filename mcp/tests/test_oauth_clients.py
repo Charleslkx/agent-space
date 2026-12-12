@@ -202,6 +202,344 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(token.status_code, 401)
             self.assertEqual(token.json()['error'], 'invalid_client')
 
+    def test_local_session_survives_upstream_revocation_and_refresh(self):
+        for service in _services_under_test():
+            with self.subTest(service=service):
+                try:
+                    module = _load(service)
+                    from fastmcp.server.auth.auth import AccessToken, TokenVerificationError
+                    from fastmcp.server.auth.oauth_proxy.models import (
+                        ClientCode,
+                        JTIMapping,
+                        UpstreamTokenSet,
+                    )
+                    from fastmcp.server.auth.oauth_proxy.upstream import OAuthError
+                    from key_value.aio.stores.memory import MemoryStore
+                    from mcp.server.auth.provider import AuthorizationCode, TokenError
+                except ImportError as error:
+                    if os.environ.get('MCP_SERVICE'):
+                        raise
+                    self.skipTest(f'{service} dependencies are not installed: {error}')
+                asyncio.run(self._exercise_local_session(
+                    service, module, AccessToken, TokenVerificationError,
+                    ClientCode, JTIMapping, UpstreamTokenSet, OAuthError,
+                    MemoryStore, AuthorizationCode, TokenError,
+                ))
+
+    async def _exercise_local_session(
+        self, service, module, AccessToken, TokenVerificationError,
+        ClientCode, JTIMapping, UpstreamTokenSet, OAuthError,
+        MemoryStore, AuthorizationCode, TokenError,
+    ):
+        import time
+        from mcp.shared.auth import OAuthClientInformationFull
+
+        base_url = _base_url(service)
+        provider = module._OriginCompatibleGitHubProvider(
+            client_id='client', client_secret='secret', jwt_signing_key='a' * 64,
+            base_url=base_url, resource_base_url=base_url, required_scopes=['read:user'],
+            client_storage=MemoryStore(),
+            allowed_client_redirect_uris=module.ALLOWED_CLIENT_REDIRECT_URIS,
+        )
+        provider.get_routes('/mcp')
+
+        client = OAuthClientInformationFull(
+            client_id='test-client',
+            redirect_uris=['http://localhost:7777/oauth/callback'],
+            grant_types=['authorization_code', 'refresh_token'],
+            response_types=['code'],
+            token_endpoint_auth_method='none',
+        )
+        await provider.register_client(client)
+        stored_client = await provider.get_client('test-client')
+
+        # 1. Login verifies GitHub once, then local session survives upstream revocation/outage.
+        verify_calls = 0
+
+        async def verify_once(tok):
+            nonlocal verify_calls
+            verify_calls += 1
+            if verify_calls == 1:
+                return AccessToken(
+                    token=tok,
+                    client_id='12345',
+                    subject='12345',
+                    scopes=['read:user'],
+                    claims={'sub': '12345', 'login': 'Your-GitHub-Login'},
+                )
+            return None
+
+        now = time.time()
+        code_value = 'code-local-session'
+        await provider._code_store.put(
+            key=code_value,
+            value=ClientCode(
+                code=code_value,
+                client_id='test-client',
+                redirect_uri='http://localhost:7777/oauth/callback',
+                code_challenge=None,
+                code_challenge_method='S256',
+                scopes=['read:user'],
+                idp_tokens={
+                    'access_token': 'test-upstream-initial',
+                    'token_type': 'Bearer',
+                    'scope': 'read:user',
+                },
+                expires_at=now + 300,
+                created_at=now,
+            ),
+            ttl=300,
+        )
+        auth_code = AuthorizationCode(
+            code=code_value,
+            scopes=['read:user'],
+            expires_at=now + 300,
+            client_id='test-client',
+            code_challenge='',
+            redirect_uri='http://localhost:7777/oauth/callback',
+            redirect_uri_provided_explicitly=True,
+        )
+        with patch.object(provider._token_validator, 'verify_token', side_effect=verify_once):
+            issued = await provider.exchange_authorization_code(stored_client, auth_code)
+            self.assertEqual(verify_calls, 1)
+
+            # Even when GitHub revokes the upstream token (returns None), local load succeeds.
+            loaded = await provider.load_access_token(issued.access_token)
+            self.assertIsNotNone(loaded)
+            self.assertEqual(loaded.claims.get('login'), 'Your-GitHub-Login')
+            self.assertEqual(loaded.subject, '12345')
+            self.assertEqual(loaded.scopes, ['read:user'])
+            self.assertEqual(verify_calls, 1)
+
+        # Even if GitHub is completely unreachable, local load still succeeds.
+        with patch.object(
+            provider._token_validator,
+            'verify_token',
+            side_effect=TokenVerificationError('GitHub unreachable'),
+        ):
+            loaded_offline = await provider.load_access_token(issued.access_token)
+            self.assertIsNotNone(loaded_offline)
+            self.assertEqual(loaded_offline.claims.get('login'), 'Your-GitHub-Login')
+
+        # Deleting JTI mapping immediately revokes access locally.
+        jti = provider.jwt_issuer.verify_token(issued.access_token)['jti']
+        await provider._jti_mapping_store.delete(key=jti)
+        self.assertIsNone(await provider.load_access_token(issued.access_token))
+
+        # 2. Expiring GitHub OAuth app (8h + refresh) gets long-lived FastMCP access token
+        #    and refreshes locally without hitting GitHub.
+        exp_code = 'code-expiring-app'
+        await provider._code_store.put(
+            key=exp_code,
+            value=ClientCode(
+                code=exp_code,
+                client_id='test-client',
+                redirect_uri='http://localhost:7777/oauth/callback',
+                code_challenge=None,
+                code_challenge_method='S256',
+                scopes=['read:user'],
+                idp_tokens={
+                    'access_token': 'test-upstream-expiring',
+                    'expires_in': 28800,
+                    'refresh_token': 'test-upstream-refresh',
+                    'refresh_token_expires_in': 15724800,
+                    'token_type': 'Bearer',
+                    'scope': 'read:user',
+                },
+                expires_at=now + 300,
+                created_at=now,
+            ),
+            ttl=300,
+        )
+        exp_auth_code = AuthorizationCode(
+            code=exp_code,
+            scopes=['read:user'],
+            expires_at=now + 300,
+            client_id='test-client',
+            code_challenge='',
+            redirect_uri='http://localhost:7777/oauth/callback',
+            redirect_uri_provided_explicitly=True,
+        )
+
+        async def verify_expiring(tok):
+            return AccessToken(
+                token=tok,
+                client_id='12345',
+                subject='12345',
+                scopes=['read:user'],
+                claims={'sub': '12345', 'login': 'Your-GitHub-Login'},
+            )
+
+        with patch.object(provider._token_validator, 'verify_token', side_effect=verify_expiring):
+            exp_issued = await provider.exchange_authorization_code(stored_client, exp_auth_code)
+        self.assertGreaterEqual(exp_issued.expires_in, 30 * 24 * 3600)
+        self.assertIsNotNone(exp_issued.refresh_token)
+
+        loaded_rt = await provider.load_refresh_token(stored_client, exp_issued.refresh_token)
+        self.assertIsNotNone(loaded_rt)
+        with patch.object(
+            provider,
+            '_upstream_oauth_client',
+            side_effect=AssertionError('local refresh must not contact GitHub'),
+        ), patch.object(
+            provider._token_validator,
+            'verify_token',
+            side_effect=AssertionError('local refresh must not contact GitHub'),
+        ):
+            refreshed = await provider.exchange_refresh_token(stored_client, loaded_rt, ['read:user'])
+            self.assertGreaterEqual(refreshed.expires_in, 30 * 24 * 3600)
+            self.assertIsNotNone(refreshed.refresh_token)
+            self.assertNotEqual(refreshed.refresh_token, exp_issued.refresh_token)
+            refreshed_access = await provider.load_access_token(refreshed.access_token)
+            self.assertIsNotNone(refreshed_access)
+            self.assertEqual(refreshed_access.claims.get('login'), 'Your-GitHub-Login')
+
+        # 3. Pre-upgrade legacy token (no upstream_claims in JWT/storage) migrates on first load.
+        legacy_jti = 'legacy-jti-1234567890'
+        legacy_ut_id = 'legacy-ut-1234567890'
+        legacy_jwt = provider.jwt_issuer.issue_access_token(
+            client_id='test-client',
+            scopes=['read:user'],
+            jti=legacy_jti,
+            expires_in=3600,
+        )
+        await provider._upstream_token_store.put(
+            key=legacy_ut_id,
+            value=UpstreamTokenSet(
+                upstream_token_id=legacy_ut_id,
+                access_token='test-upstream-legacy',
+                refresh_token=None,
+                refresh_token_expires_at=None,
+                expires_at=now + 3600,
+                token_type='Bearer',
+                scope='read:user',
+                client_id='test-client',
+                created_at=now,
+                raw_token_data={'access_token': 'test-upstream-legacy', 'scope': 'read:user'},
+            ),
+            ttl=3600,
+        )
+        await provider._jti_mapping_store.put(
+            key=legacy_jti,
+            value=JTIMapping(jti=legacy_jti, upstream_token_id=legacy_ut_id, created_at=now),
+            ttl=3600,
+        )
+        legacy_calls = 0
+
+        async def verify_legacy_once(tok):
+            nonlocal legacy_calls
+            legacy_calls += 1
+            if legacy_calls == 1:
+                return AccessToken(
+                    token=tok,
+                    client_id='12345',
+                    subject='12345',
+                    scopes=['read:user'],
+                    claims={'sub': '12345', 'login': 'Your-GitHub-Login'},
+                )
+            return None
+
+        with patch.object(provider._token_validator, 'verify_token', side_effect=verify_legacy_once):
+            first = await provider.load_access_token(legacy_jwt)
+            self.assertIsNotNone(first)
+            self.assertEqual(first.claims.get('login'), 'Your-GitHub-Login')
+            self.assertEqual(legacy_calls, 1)
+
+            # Second call succeeds locally even though GitHub now returns None.
+            second = await provider.load_access_token(legacy_jwt)
+            self.assertIsNotNone(second)
+            self.assertEqual(second.claims.get('login'), 'Your-GitHub-Login')
+            self.assertEqual(legacy_calls, 1)
+
+        # 4. Login fails closed if GitHub verification rejects the token.
+        bad_code = 'code-bad-github'
+        await provider._code_store.put(
+            key=bad_code,
+            value=ClientCode(
+                code=bad_code,
+                client_id='test-client',
+                redirect_uri='http://localhost:7777/oauth/callback',
+                code_challenge=None,
+                code_challenge_method='S256',
+                scopes=['read:user'],
+                idp_tokens={'access_token': 'test-upstream-bad', 'token_type': 'Bearer', 'scope': 'read:user'},
+                expires_at=now + 300,
+                created_at=now,
+            ),
+            ttl=300,
+        )
+        bad_auth_code = AuthorizationCode(
+            code=bad_code,
+            scopes=['read:user'],
+            expires_at=now + 300,
+            client_id='test-client',
+            code_challenge='',
+            redirect_uri='http://localhost:7777/oauth/callback',
+            redirect_uri_provided_explicitly=True,
+        )
+        with patch.object(provider._token_validator, 'verify_token', return_value=None):
+            with self.assertRaises(TokenError) as exc_info:
+                await provider.exchange_authorization_code(stored_client, bad_auth_code)
+            self.assertEqual(exc_info.exception.error, 'invalid_grant')
+
+        # 5. Legacy upstream bad_refresh_token maps to TokenError('invalid_grant'), not 500.
+        legacy_rt_jti = 'legacy-rt-jti-123456'
+        legacy_rt_ut = 'legacy-rt-ut-123456'
+        legacy_rt_jwt = provider.jwt_issuer.issue_refresh_token(
+            client_id='test-client',
+            scopes=['read:user'],
+            jti=legacy_rt_jti,
+            expires_in=3600,
+        )
+        await provider._upstream_token_store.put(
+            key=legacy_rt_ut,
+            value=UpstreamTokenSet(
+                upstream_token_id=legacy_rt_ut,
+                access_token='test-upstream-old',
+                refresh_token='test-upstream-bad-refresh',
+                refresh_token_expires_at=now + 3600,
+                expires_at=now - 10,
+                token_type='Bearer',
+                scope='read:user',
+                client_id='test-client',
+                created_at=now - 3600,
+                raw_token_data={'access_token': 'test-upstream-old', 'refresh_token': 'test-upstream-bad-refresh'},
+            ),
+            ttl=3600,
+        )
+        await provider._jti_mapping_store.put(
+            key=legacy_rt_jti,
+            value=JTIMapping(jti=legacy_rt_jti, upstream_token_id=legacy_rt_ut, created_at=now),
+            ttl=3600,
+        )
+        from fastmcp.server.auth.oauth_proxy.models import RefreshTokenMetadata, _hash_token
+        await provider._refresh_token_store.put(
+            key=_hash_token(legacy_rt_jwt),
+            value=RefreshTokenMetadata(
+                client_id='test-client',
+                scopes=['read:user'],
+                expires_at=int(now) + 3600,
+                created_at=now,
+            ),
+            ttl=3600,
+        )
+        legacy_loaded_rt = await provider.load_refresh_token(stored_client, legacy_rt_jwt)
+
+        class _FailingUpstreamClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def refresh_token(self, **kwargs):
+                raise OAuthError('bad_refresh_token', 'The refresh token passed is incorrect or expired.')
+
+        with patch.object(provider, '_upstream_oauth_client', return_value=_FailingUpstreamClient()):
+            with self.assertRaises(TokenError) as exc_info:
+                await provider.exchange_refresh_token(stored_client, legacy_loaded_rt, ['read:user'])
+            self.assertEqual(exc_info.exception.error, 'invalid_grant')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,15 +6,26 @@ import argparse
 from functools import partial
 import json
 import os
+import secrets
+import time
 from typing import Annotated
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet
 from fastmcp import FastMCP
-from fastmcp.server.auth import AuthContext
-from fastmcp.server.auth.oauth_proxy.models import ProxyDCRClient
+from fastmcp.server.auth import AccessToken, AuthContext
+from fastmcp.server.auth.oauth_proxy.models import (
+    JTIMapping,
+    ProxyDCRClient,
+    RefreshTokenMetadata,
+    RotatedRefreshToken,
+    _hash_token,
+)
+from fastmcp.server.auth.oauth_proxy.upstream import OAuthError
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.middleware import AuthMiddleware
+from mcp.server.auth.provider import TokenError
+from mcp.shared.auth import OAuthToken
 from starlette.routing import Route
 from key_value.aio.stores.redis import RedisStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
@@ -78,10 +89,261 @@ ALLOWED_CLIENT_REDIRECT_URIS = [
 ]
 CONFIDENTIAL_AUTH_METHODS = ("client_secret_post", "client_secret_basic")
 AUTHORIZATION_SERVER_METADATA_PATH = "/.well-known/oauth-authorization-server"
+LOCAL_ACCESS_TOKEN_EXPIRY_SECONDS = 365 * 24 * 3600
+GITHUB_VERIFY_CACHE_TTL_SECONDS = 300
 
 
 class _OriginCompatibleGitHubProvider(GitHubProvider):
     """Handle Claude Code's published CIMD client when metadata retrieval fails."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault(
+            "fastmcp_access_token_expiry_seconds",
+            LOCAL_ACCESS_TOKEN_EXPIRY_SECONDS,
+        )
+        kwargs.setdefault("cache_ttl_seconds", GITHUB_VERIFY_CACHE_TTL_SECONDS)
+        super().__init__(*args, **kwargs)
+
+    async def _extract_upstream_claims(self, idp_tokens: dict) -> dict:
+        """Verify GitHub identity once at login and embed it in FastMCP JWTs."""
+        access_token = idp_tokens.get("access_token")
+        if not isinstance(access_token, str) or not access_token:
+            raise TokenError("invalid_grant", "Upstream access token missing")
+        validated = await self._token_validator.verify_token(access_token)
+        if validated is None:
+            raise TokenError("invalid_grant", "GitHub token verification failed")
+        login = (validated.claims or {}).get("login")
+        if not isinstance(login, str) or not login.strip():
+            raise TokenError("invalid_grant", "GitHub user login missing")
+        return {
+            "sub": str(validated.subject or ""),
+            "login": login.strip(),
+            "scopes": list(validated.scopes),
+        }
+
+    def _local_access_token(
+        self, token: str, payload: dict, upstream_token_set, identity: dict
+    ) -> AccessToken | None:
+        login = identity.get("login")
+        if not isinstance(login, str) or not login.strip():
+            return None
+        token_scope_str = payload.get("scope") or upstream_token_set.scope or ""
+        token_scopes = token_scope_str.split() if isinstance(token_scope_str, str) else []
+        raw_identity_scopes = identity.get("scopes")
+        if isinstance(raw_identity_scopes, list) and all(isinstance(s, str) for s in raw_identity_scopes):
+            scopes = (
+                [s for s in token_scopes if s in raw_identity_scopes]
+                if token_scopes
+                else list(raw_identity_scopes)
+            )
+        else:
+            scopes = token_scopes
+        if self.required_scopes and not set(self.required_scopes).issubset(set(scopes)):
+            return None
+        sub = str(identity.get("sub") or "")
+        exp = payload.get("exp")
+        client_id = str(payload.get("client_id") or upstream_token_set.client_id or "")
+        return AccessToken(
+            token=token,
+            client_id=client_id,
+            scopes=scopes,
+            expires_at=int(exp) if isinstance(exp, (int, float)) else None,
+            subject=sub or None,
+            claims={
+                "sub": sub,
+                "login": login.strip(),
+                "upstream_claims": identity,
+            },
+        )
+
+    async def load_access_token(self, token: str) -> AccessToken | None:
+        """Validate FastMCP JWT locally after GitHub login verification.
+
+        GitHub enforces a 10-token cap per user/OAuth App and expires user tokens
+        on expiring apps. Because tools never call GitHub APIs, decoupling per-request
+        validation from the upstream GitHub token prevents multi-client evictions
+        while keeping local JWT signature, expiry, revocation, and allowlist checks.
+        """
+        try:
+            payload = self.jwt_issuer.verify_token(token)
+        except Exception:
+            return None
+        if payload.get("fastmcp_grant") == "id_jag":
+            return await super().load_access_token(token)
+        jti = payload.get("jti")
+        if not isinstance(jti, str) or not jti:
+            return None
+        jti_mapping = await self._jti_mapping_store.get(key=jti)
+        if not jti_mapping:
+            return None
+        upstream_token_set = await self._upstream_token_store.get(
+            key=jti_mapping.upstream_token_id
+        )
+        if not upstream_token_set:
+            return None
+        stored_claims = upstream_token_set.upstream_claims
+        identity = (
+            stored_claims
+            if isinstance(stored_claims, dict) and stored_claims.get("login")
+            else payload.get("upstream_claims")
+        )
+        if isinstance(identity, dict) and isinstance(identity.get("login"), str) and identity["login"].strip():
+            return self._local_access_token(token, payload, upstream_token_set, identity)
+
+        # One-time migration for pre-upgrade JWTs that lack cached identity claims.
+        validated = await super().load_access_token(token)
+        if validated is None:
+            return None
+        login = (validated.claims or {}).get("login")
+        if isinstance(login, str) and login.strip():
+            reloaded = (
+                await self._upstream_token_store.get(key=jti_mapping.upstream_token_id)
+                or upstream_token_set
+            )
+            reloaded.upstream_claims = {
+                "sub": str(validated.subject or ""),
+                "login": login.strip(),
+                "scopes": list(validated.scopes),
+            }
+            exp = payload.get("exp")
+            max_deadline = max(
+                reloaded.refresh_token_expires_at or 0,
+                reloaded.expires_at,
+                float(exp) if isinstance(exp, (int, float)) else 0,
+            )
+            ttl = max(int(max_deadline - time.time()), 1)
+            await self._store_upstream_token_set(reloaded, ttl=ttl)
+        return validated
+
+    async def exchange_refresh_token(self, client, refresh_token, scopes):
+        """Refresh FastMCP tokens locally once GitHub identity is verified."""
+        self._maybe_cull_expired_state()
+        try:
+            refresh_payload = self.jwt_issuer.verify_token(
+                refresh_token.token, expected_token_use="refresh"
+            )
+            refresh_jti = refresh_payload["jti"]
+        except Exception as error:
+            raise TokenError("invalid_grant", "Invalid refresh token") from error
+
+        jti_mapping = await self._jti_mapping_store.get(key=refresh_jti)
+        if not jti_mapping:
+            raise TokenError("invalid_grant", "Refresh token mapping not found")
+        upstream_token_set = await self._upstream_token_store.get(
+            key=jti_mapping.upstream_token_id
+        )
+        if not upstream_token_set:
+            raise TokenError("invalid_grant", "Upstream token not found")
+
+        stored_claims = upstream_token_set.upstream_claims
+        identity = (
+            stored_claims
+            if isinstance(stored_claims, dict) and stored_claims.get("login")
+            else refresh_payload.get("upstream_claims")
+        )
+        if not (isinstance(identity, dict) and isinstance(identity.get("login"), str) and identity["login"].strip()):
+            try:
+                return await super().exchange_refresh_token(client, refresh_token, scopes)
+            except OAuthError as error:
+                raise TokenError("invalid_grant", "Upstream refresh token was rejected") from error
+
+        if client.client_id is None:
+            raise TokenError("invalid_client", "Client ID is required")
+        refreshed_scopes = list(scopes) if scopes else list(refresh_token.scopes)
+        if refresh_token.scopes and not set(refreshed_scopes).issubset(set(refresh_token.scopes)):
+            raise TokenError("invalid_scope", "Requested scopes exceed original grant")
+        if self.required_scopes and not set(self.required_scopes).issubset(set(refreshed_scopes)):
+            raise TokenError("invalid_scope", "Requested scopes missing required scopes")
+
+        now = time.time()
+        fastmcp_access_expires_in = (
+            self._fastmcp_access_token_expiry_seconds
+            if self._fastmcp_access_token_expiry_seconds is not None
+            else LOCAL_ACCESS_TOKEN_EXPIRY_SECONDS
+        )
+        if refresh_token.expires_at is not None:
+            refresh_ttl = int(refresh_token.expires_at - now)
+        elif upstream_token_set.refresh_token_expires_at is not None:
+            refresh_ttl = int(upstream_token_set.refresh_token_expires_at - now)
+        else:
+            refresh_ttl = self._fallback_refresh_token_expiry_seconds
+        if refresh_ttl <= 0:
+            raise TokenError("invalid_grant", "Refresh token expired")
+
+        upstream_token_set.upstream_claims = identity
+        upstream_token_set.scope = " ".join(refreshed_scopes)
+        if not await self._store_upstream_token_set(
+            upstream_token_set,
+            ttl=max(refresh_ttl, fastmcp_access_expires_in, 1),
+        ):
+            raise TokenError("invalid_grant", "Grant was revoked")
+
+        if not await self._refresh_token_store.delete(key=_hash_token(refresh_token.token)):
+            raise TokenError("invalid_grant", "Refresh token already used")
+
+        new_access_jti = secrets.token_urlsafe(32)
+        new_fastmcp_access = self.jwt_issuer.issue_access_token(
+            client_id=client.client_id,
+            scopes=refreshed_scopes,
+            jti=new_access_jti,
+            expires_in=fastmcp_access_expires_in,
+            upstream_claims=identity,
+        )
+        await self._jti_mapping_store.put(
+            key=new_access_jti,
+            value=JTIMapping(
+                jti=new_access_jti,
+                upstream_token_id=upstream_token_set.upstream_token_id,
+                created_at=now,
+            ),
+            ttl=fastmcp_access_expires_in,
+        )
+
+        new_refresh_jti = secrets.token_urlsafe(32)
+        new_fastmcp_refresh = self.jwt_issuer.issue_refresh_token(
+            client_id=client.client_id,
+            scopes=refreshed_scopes,
+            jti=new_refresh_jti,
+            expires_in=refresh_ttl,
+            upstream_claims=identity,
+        )
+        await self._jti_mapping_store.put(
+            key=new_refresh_jti,
+            value=JTIMapping(
+                jti=new_refresh_jti,
+                upstream_token_id=upstream_token_set.upstream_token_id,
+                created_at=now,
+            ),
+            ttl=refresh_ttl,
+        )
+        await self._jti_mapping_store.delete(key=refresh_jti)
+        await self._rotated_refresh_store.put(
+            key=_hash_token(refresh_token.token),
+            value=RotatedRefreshToken(
+                client_id=client.client_id,
+                upstream_token_id=upstream_token_set.upstream_token_id,
+                rotated_at=now,
+            ),
+            ttl=refresh_ttl,
+        )
+        await self._refresh_token_store.put(
+            key=_hash_token(new_fastmcp_refresh),
+            value=RefreshTokenMetadata(
+                client_id=client.client_id,
+                scopes=refreshed_scopes,
+                expires_at=int(now) + refresh_ttl,
+                created_at=now,
+            ),
+            ttl=refresh_ttl,
+        )
+        await self._renew_client_registration(client)
+        return OAuthToken(
+            access_token=new_fastmcp_access,
+            token_type="Bearer",
+            expires_in=fastmcp_access_expires_in,
+            refresh_token=new_fastmcp_refresh,
+            scope=" ".join(refreshed_scopes),
+        )
 
     async def get_client(self, client_id: str):
         if client_id != CLAUDE_CODE_CLIENT_ID:
