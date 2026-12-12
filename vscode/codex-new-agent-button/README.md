@@ -5,7 +5,7 @@
 ## 1. 安装与使用
 
 ```bash
-code --install-extension ./codex-new-agent-button-0.0.14.vsix
+code --install-extension ./codex-new-agent-button-0.0.15.vsix
 ```
 
 命令在本目录执行；远程工作区需在实际运行扩展的宿主安装。当前包版本以 `package.json` 为准。
@@ -18,6 +18,8 @@ code --install-extension ./codex-new-agent-button-0.0.14.vsix
 | Release Stale Codex Locks | 手动清理未被持有的 writer 锁 |
 
 ## 2. 设置与迁移
+
+`0.0.15` 恢复会话时不再将会话标题或预览写入全局设置。已有的自定义标签保持不变。
 
 `codexNewAgentButton.exitOnEditorClose` 和 `codexNewAgentButton.releaseStaleWriterLocks` 默认均为 `true`，分别控制关闭标签后的退出处理和过期锁清理；活跃锁保持不变。
 
