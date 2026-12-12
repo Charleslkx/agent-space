@@ -24,7 +24,7 @@ import threading
 import ipaddress
 import time
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Annotated, Iterator, Literal
 
@@ -1938,12 +1938,16 @@ def batch_push(
                 pushed["format_warnings"] = warnings
             return pushed
 
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(push_one, index) for index in range(len(prepared))]
+        # A single-worker pool would still drain queued appends after a failure.
+        with (ThreadPoolExecutor(max_workers=workers) if workers > 1 else nullcontext()) as executor:
+            futures = (
+                [executor.submit(push_one, index) for index in range(len(prepared))]
+                if executor is not None else None
+            )
             results = []
-            for index, ((doc, _, _, _), future) in enumerate(zip(prepared, futures)):
+            for index, (doc, _, _, _) in enumerate(prepared):
                 try:
-                    results.append(future.result())
+                    results.append(push_one(index) if futures is None else futures[index].result())
                 except RuntimeError as error:
                     failure = _batch_failure("batch_push", index, doc, len(results), error)
                     failure.details["concurrency"] = workers

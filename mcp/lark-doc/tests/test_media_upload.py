@@ -53,6 +53,49 @@ class MediaUploadTests(unittest.TestCase):
     def _http_client(self) -> TestClient:
         return TestClient(mcp_server.mcp.http_app())
 
+    def test_serial_batch_push_stops_at_failed_append(self) -> None:
+        documents = [
+            {"doc": doc, "mode": "append", "content": "text"}
+            for doc in ("first", "middle", "last")
+        ]
+        for failed_index, expected in [(0, ["first"]), (1, ["first", "middle"])]:
+            with self.subTest(failed_index=failed_index):
+                attempted = []
+
+                def fake_run_cli(args: list[str], operation: str) -> dict:
+                    doc = args[args.index("--doc") + 1]
+                    attempted.append(doc)
+                    if doc == documents[failed_index]["doc"]:
+                        raise RuntimeError("append failed")
+                    return {"ok": True}
+
+                with (
+                    mock.patch.object(mcp_server, "_check_lark_cli"),
+                    mock.patch.object(mcp_server, "_run_cli", side_effect=fake_run_cli),
+                    self.assertRaises(mcp_server.LarkCLIError) as raised,
+                ):
+                    mcp_server.batch_push(documents, concurrency=1)
+
+                self.assertEqual(attempted, expected)
+                details = raised.exception.details
+                self.assertEqual(details["failed_index"], failed_index)
+                self.assertEqual(details["completed"], failed_index)
+                self.assertEqual(details["concurrency"], 1)
+                self.assertFalse(details["other_requests_may_have_completed"])
+
+    def test_parallel_batch_push_warns_about_other_writes_on_failure(self) -> None:
+        documents = [{"doc": doc, "content": "text"} for doc in ("first", "second")]
+        with (
+            mock.patch.object(mcp_server, "_check_lark_cli"),
+            mock.patch.object(mcp_server, "_run_cli", side_effect=RuntimeError("write failed")),
+            self.assertRaises(mcp_server.LarkCLIError) as raised,
+        ):
+            mcp_server.batch_push(documents, concurrency=2)
+
+        details = raised.exception.details
+        self.assertEqual(details["concurrency"], 2)
+        self.assertTrue(details["other_requests_may_have_completed"])
+
     def test_one_time_upload_and_insert_media_end_to_end(self) -> None:
         res = mcp_server.create_media_upload([
             mcp_server.MediaUploadSpec(filename="fig01.png", media_type="image"),

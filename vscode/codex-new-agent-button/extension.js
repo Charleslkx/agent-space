@@ -389,21 +389,8 @@ async function exitSession(sessionId, { closeEditors = true } = {}) {
   }
 }
 
-async function setSessionTabLabel(uri, label) {
-  const key = "workbench.editor.customLabels.patterns";
-  const configuration = vscode.workspace.getConfiguration();
-  const patterns = configuration.get(key, {});
-  const title = /[a-z0-9]/i.test(label) ? label : `${label} · Codex`;
-  await configuration.update(
-    key,
-    { ...patterns, [uri.path]: title },
-    vscode.ConfigurationTarget.Global,
-  );
-}
-
-async function openSession(sessionId, label) {
+async function openSession(sessionId) {
   const uri = vscode.Uri.parse(`openai-codex://route/local/${sessionId}`);
-  if (label) await setSessionTabLabel(uri, label);
   await vscode.commands.executeCommand(
     "vscode.openWith",
     uri,
@@ -438,7 +425,6 @@ async function pickSession(placeHolder) {
           .join(" · "),
         sessionId: session.id,
         lockStatus: lock || "none",
-        sessionLabel: session.label,
       };
     }),
     {
@@ -471,7 +457,7 @@ async function resumeSession() {
       }
     }
 
-    await openSession(selected.sessionId, selected.sessionLabel);
+    await openSession(selected.sessionId);
   } catch (error) {
     vscode.window.showErrorMessage(`无法恢复 Codex 会话：${error.message}`);
   }
