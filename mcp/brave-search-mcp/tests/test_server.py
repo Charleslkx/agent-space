@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -36,6 +38,38 @@ SERVER = load_server()
 
 
 class ServerTest(unittest.TestCase):
+    def test_output_limits(self):
+        with (
+            patch.object(SERVER, "MAX_OUTPUT_BYTES", 5),
+            patch.object(SERVER, "_bx_path", return_value="mock"),
+            patch.object(SERVER, "_child_env", return_value={}),
+            patch.object(subprocess, "run") as run,
+        ):
+            for stdout, stderr, expected, truncated in [
+                (None, None, ("", ""), False),
+                ("中".encode(), b"x\xe4", ("中", "x�"), False),
+                ("中ab", b"12345", ("中ab", "12345"), False),
+                ("中文", b"123456", ("中", "12345"), True),
+                ("123456", "ok", ("12345", "ok"), True),
+            ]:
+                with self.subTest(stdout=stdout):
+                    run.side_effect = subprocess.TimeoutExpired("mock", 1, output=stdout, stderr=stderr)
+                    result = SERVER.brave_search_cli(["web"])
+                    json.dumps(result)
+                    self.assertTrue(result["timed_out"])
+                    self.assertIsNone(result["exit_code"])
+                    self.assertEqual((result["stdout"], result["stderr"]), expected)
+                    self.assertEqual(result.get("truncated", False), truncated)
+
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess("mock", 0, "中文", "12345")
+            result = SERVER.brave_search_cli(["web"])
+            self.assertFalse(result["timed_out"])
+            self.assertEqual(result["exit_code"], 0)
+            self.assertEqual((result["stdout"], result["stderr"]), ("中", "12345"))
+            self.assertEqual(result["original_bytes"], 6)
+            self.assertTrue(result["truncated"])
+
     def test_whitelist_is_case_insensitive(self):
         token = type("Token", (), {"claims": {"login": "Your-GitHub-Login"}})()
         context = type("Context", (), {"token": token})()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import hmac
@@ -1938,17 +1938,25 @@ def batch_push(
                 pushed["format_warnings"] = warnings
             return pushed
 
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(push_one, index) for index in range(len(prepared))]
-            results = []
-            for index, ((doc, _, _, _), future) in enumerate(zip(prepared, futures)):
-                try:
-                    results.append(future.result())
-                except RuntimeError as error:
-                    failure = _batch_failure("batch_push", index, doc, len(results), error)
-                    failure.details["concurrency"] = workers
-                    failure.details["other_requests_may_have_completed"] = workers > 1
-                    raise failure from error
+        results = []
+
+        def collect(index: int, future: Future | None = None) -> None:
+            try:
+                results.append(push_one(index) if future is None else future.result())
+            except RuntimeError as error:
+                failure = _batch_failure("batch_push", index, prepared[index][0], len(results), error)
+                failure.details["concurrency"] = workers
+                failure.details["other_requests_may_have_completed"] = workers > 1
+                raise failure from error
+
+        if workers == 1:
+            for index in range(len(prepared)):
+                collect(index)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [executor.submit(push_one, index) for index in range(len(prepared))]
+                for index, future in enumerate(futures):
+                    collect(index, future)
     return results
 
 

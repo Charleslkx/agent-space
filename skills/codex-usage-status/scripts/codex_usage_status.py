@@ -215,7 +215,9 @@ def normalize(result: dict[str, Any], tz) -> dict[str, Any]:
         )
 
     top_snapshot = result.get("rateLimits")
-    credits = top_snapshot.get("credits", {}) if isinstance(top_snapshot, dict) else {}
+    credits = top_snapshot.get("credits") if isinstance(top_snapshot, dict) else None
+    if not isinstance(credits, dict):
+        credits = {}
     reset_credits = result.get("rateLimitResetCredits") or {}
     return {
         "queried_at": now.isoformat(),
