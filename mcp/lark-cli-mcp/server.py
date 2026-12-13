@@ -691,13 +691,13 @@ def _execute(
                     timeout=timeout or TIMEOUT_SECONDS, cwd=workdir, env=_child_env(workdir), check=False,
                 )
             except subprocess.TimeoutExpired as error:
-                return {
+                return _normalize_output({
                     "exit_code": None,
-                    "stdout": error.stdout or "",
-                    "stderr": error.stderr or "",
+                    "stdout": error.stdout,
+                    "stderr": error.stderr,
                     "timed_out": True,
                     "hint": f"lark-cli timed out after {timeout or TIMEOUT_SECONDS:g}s; narrow the request and retry once",
-                }
+                })
             except OSError as error:
                 raise RuntimeError(f"could not run lark-cli: {error}") from error
             # The workdir is deleted on exit, so a file the CLI wrote must be read here.
@@ -712,8 +712,15 @@ def _execute(
     response = {"exit_code": result.returncode, "stdout": result.stdout, "stderr": result.stderr, "timed_out": False}
     if read_output:
         response["output_base64"] = output_base64
+    return _normalize_output(response)
+
+
+def _normalize_output(response: dict) -> dict:
     for key in ("stdout", "stderr"):
-        text = response[key]
+        text = response[key] or ""
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", errors="replace")
+        response[key] = text
         # 4 bytes is UTF-8's per-character ceiling, so anything shorter than a
         # quarter of the cap cannot be oversized -- skip the encode, which is a
         # full second copy of the output and is paid on every single call.
@@ -724,6 +731,8 @@ def _execute(
             response[key] = encoded[:MAX_OUTPUT_BYTES].decode(errors="ignore")
             response["truncated"] = True
             response["original_bytes"] = len(encoded)
+            if "hint" in response:
+                continue
             response["hint"] = "CLI output exceeded 10 MiB; narrow the command or request fewer results"
     return response
 

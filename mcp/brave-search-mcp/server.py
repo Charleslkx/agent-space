@@ -649,12 +649,12 @@ def brave_search_cli(args: list[str], stdin: str | None = None) -> dict:
             check=False,
         )
     except subprocess.TimeoutExpired as error:
-        return {
+        return _normalize_output({
             "exit_code": None,
-            "stdout": error.stdout or "",
-            "stderr": error.stderr or "",
+            "stdout": error.stdout,
+            "stderr": error.stderr,
             "timed_out": True,
-        }
+        })
     except OSError as error:
         raise RuntimeError(f"could not run bx: {error}") from error
     finally:
@@ -665,8 +665,15 @@ def brave_search_cli(args: list[str], stdin: str | None = None) -> dict:
         "stderr": result.stderr,
         "timed_out": False,
     }
+    return _normalize_output(response)
+
+
+def _normalize_output(response: dict) -> dict:
     for key in ("stdout", "stderr"):
-        text = response[key]
+        text = response[key] or ""
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", errors="replace")
+        response[key] = text
         # 4 bytes is UTF-8's per-character ceiling, so anything shorter than a
         # quarter of the cap cannot be oversized -- skip the encode, which is a
         # full second copy of the output and is paid on every single call.
@@ -677,6 +684,8 @@ def brave_search_cli(args: list[str], stdin: str | None = None) -> dict:
             response[key] = encoded[:MAX_OUTPUT_BYTES].decode(errors="ignore")
             response["truncated"] = True
             response["original_bytes"] = len(encoded)
+            if "hint" in response:
+                continue
             response["hint"] = (
                 f"Output exceeded {MAX_OUTPUT_BYTES} bytes and was truncated (not discarded). "
                 "Narrow it with a smaller --count or with --result-filter."

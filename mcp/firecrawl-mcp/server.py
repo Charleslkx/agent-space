@@ -869,8 +869,8 @@ def firecrawl_cli(args: list[str], stdin: str | None = None) -> dict:
             except subprocess.TimeoutExpired as error:
                 response = {
                     "exit_code": None,
-                    "stdout": error.stdout or "",
-                    "stderr": error.stderr or "",
+                    "stdout": error.stdout,
+                    "stderr": error.stderr,
                     "timed_out": True,
                     "hint": (
                         "Timed out after "
@@ -880,7 +880,7 @@ def firecrawl_cli(args: list[str], stdin: str | None = None) -> dict:
                 }
                 if update_available:
                     response["update_available"] = update_available
-                return response
+                return _normalize_output(response)
             except OSError as error:
                 raise RuntimeError(f"could not run firecrawl: {error}") from error
     finally:
@@ -892,8 +892,17 @@ def firecrawl_cli(args: list[str], stdin: str | None = None) -> dict:
         "stderr": result.stderr,
         "timed_out": False,
     }
+    if update_available:
+        response["update_available"] = update_available
+    return _normalize_output(response)
+
+
+def _normalize_output(response: dict) -> dict:
     for key in ("stdout", "stderr"):
-        text = response[key]
+        text = response[key] or ""
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", errors="replace")
+        response[key] = text
         # 4 bytes is UTF-8's per-character ceiling, so anything shorter than a
         # quarter of the cap cannot be oversized -- skip the encode, which is a
         # full second copy of the output and is paid on every single call.
@@ -904,12 +913,12 @@ def firecrawl_cli(args: list[str], stdin: str | None = None) -> dict:
             response[key] = encoded[:MAX_OUTPUT_BYTES].decode(errors="ignore")
             response["truncated"] = True
             response["original_bytes"] = len(encoded)
+            if "hint" in response:
+                continue
             response["hint"] = (
                 "Output exceeded 10MiB and was truncated (not discarded). Narrow the result with "
                 "--limit, a single --format, or by paging a crawl through its job id."
             )
-    if update_available:
-        response["update_available"] = update_available
     return response
 
 
