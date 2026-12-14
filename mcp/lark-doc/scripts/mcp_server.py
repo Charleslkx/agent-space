@@ -32,7 +32,7 @@ import httpx2
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 from fastmcp import FastMCP
 from fastmcp.server.auth import AccessToken, AuthContext
@@ -1864,6 +1864,22 @@ def search_documents(
     return candidates
 
 
+def _document_identity(doc: str) -> str:
+    if re.search(r"[\x00-\x20\x7f]", doc):
+        return doc
+    try:
+        url = urlsplit(doc)
+    except ValueError:
+        return doc
+    # Lark CLI resolves Docx links by path regardless of host, and checks Wiki first.
+    if url.scheme not in {"http", "https"} or not url.hostname:
+        return doc
+    if re.match(r"[^/?#]", doc.partition("/wiki/")[2]):
+        return doc
+    doc_id = url.path.partition("/docx/")[2].partition("/")[0]
+    return doc_id if re.fullmatch(r"[A-Za-z0-9_-]+", doc_id) else doc
+
+
 @mcp.tool(title="Batch push Lark documents", meta=TOOL_META, annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
 def batch_push(
     documents: list[dict[str, str]], concurrency: int = DEFAULT_BATCH_CONCURRENCY,
@@ -1901,12 +1917,13 @@ def batch_push(
             raise _batch_failure("batch_push", index, doc, 0, ValueError("mode must be overwrite or append"))
         if doc_format not in {"markdown", "xml"}:
             raise _batch_failure("batch_push", index, doc, 0, ValueError("doc_format must be markdown or xml"))
-        if doc in seen:
+        identity = _document_identity(doc)
+        if identity in seen:
             raise _batch_failure(
                 "batch_push", index, doc, 0,
                 ValueError("doc appears more than once; concurrent writes would overwrite each other"),
             )
-        seen.add(doc)
+        seen.add(identity)
         content = _render(content, doc_format, document_start=mode == "overwrite")
         if len(content.encode("utf-8")) > MAX_CONTENT_BYTES:
             raise _batch_failure(

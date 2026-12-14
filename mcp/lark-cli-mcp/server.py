@@ -731,6 +731,7 @@ def _normalize_output(response: dict) -> dict:
             response[key] = encoded[:MAX_OUTPUT_BYTES].decode(errors="ignore")
             response["truncated"] = True
             response["original_bytes"] = len(encoded)
+            response.setdefault("original_bytes_by_stream", {})[key] = len(encoded)
             if "hint" in response:
                 continue
             response["hint"] = "CLI output exceeded 10 MiB; narrow the command or request fewer results"
@@ -859,6 +860,9 @@ def lark_cli(args: list[str], stdin: str | None = None) -> dict:
     `--timeout` you pass must satisfy that.
     Exit code 10 with `confirmation_required` must be shown to the user; append `--yes` only after
     explicit confirmation. `update_available`, when present, is informational for the administrator.
+    When output is truncated, `original_bytes_by_stream` gives the original UTF-8 byte count for
+    each truncated stream. `original_bytes` gives the count for the last truncated stream
+    (stderr when both are truncated).
     A "server is at capacity" error means nothing ran -- retry in a few seconds.
     """
     _validate_args(args, stdin)

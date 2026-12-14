@@ -81,6 +81,40 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(result["original_bytes"], 6)
             self.assertTrue(result["truncated"])
 
+            with patch.object(SERVER, "MAX_OUTPUT_BYTES", 4):
+                for stdout, stderr, lengths in (
+                    ("123456", "123456789", {"stdout": 6, "stderr": 9}),
+                    ("中文", "ok", {"stdout": 6}),
+                    ("ok", b"x\xe4x", {"stderr": 5}),
+                    ("ok", "ok", {}),
+                ):
+                    for timed_out in (False, True):
+                        with self.subTest(stdout=stdout, stderr=stderr, timed_out=timed_out):
+                            run.side_effect = (
+                                subprocess.TimeoutExpired("mock", 1, output=stdout, stderr=stderr)
+                                if timed_out else None
+                            )
+                            run.return_value = subprocess.CompletedProcess("mock", 0, stdout, stderr)
+                            result = SERVER.firecrawl_cli(["crawl", "https://example.com"])
+                            json.dumps(result)
+                            self.assertEqual(result["timed_out"], timed_out)
+                            self.assertEqual(result["exit_code"], None if timed_out else 0)
+                            self.assertEqual(result.get("truncated", False), bool(lengths))
+                            if lengths:
+                                self.assertEqual(result["original_bytes_by_stream"], lengths)
+                                self.assertEqual(result["original_bytes"], list(lengths.values())[-1])
+                            else:
+                                self.assertNotIn("original_bytes_by_stream", result)
+                                self.assertNotIn("original_bytes", result)
+                            for stream in ("stdout", "stderr"):
+                                self.assertLessEqual(len(result[stream].encode()), 4)
+                            if stdout == "中文":
+                                self.assertEqual(result["stdout"], "中")
+                            if isinstance(stderr, bytes):
+                                self.assertEqual(result["stderr"], "x�")
+                            if timed_out:
+                                self.assertIn("drop --wait", result["hint"])
+
     def test_whitelist_is_case_insensitive(self):
         token = type("Token", (), {"claims": {"login": "Your-GitHub-Login"}})()
         context = type("Context", (), {"token": token})()

@@ -826,9 +826,11 @@ def firecrawl_cli(args: list[str], stdin: str | None = None) -> dict:
     ## Response fields
 
     Always: `exit_code` (0 or 1 — the CLI only uses these two), `stdout`, `stderr` (unmodified),
-    `timed_out`. May also include: `truncated` + `original_bytes` when output exceeded 10MiB (output
-    is NOT discarded, just cut off — narrow with `--limit` or a single `--format` and retry);
-    `hint` on truncation or timeout with a concrete next step; `update_available` with the latest
+    `timed_out`. When output exceeds 10 MiB, `truncated` marks the result and
+    `original_bytes_by_stream` gives the original UTF-8 byte count for each truncated stream.
+    The compatibility field `original_bytes` gives the count for the last truncated stream
+    (stderr when both are truncated). Narrow with `--limit` or a single `--format` and retry.
+    `hint` appears on truncation or timeout with a concrete next step. `update_available` gives the latest
     version string when a newer firecrawl CLI release exists (mention it to the user, do not try to
     upgrade yourself). A "server is at capacity" error means nothing ran -- retry in a few seconds.
 
@@ -913,6 +915,7 @@ def _normalize_output(response: dict) -> dict:
             response[key] = encoded[:MAX_OUTPUT_BYTES].decode(errors="ignore")
             response["truncated"] = True
             response["original_bytes"] = len(encoded)
+            response.setdefault("original_bytes_by_stream", {})[key] = len(encoded)
             if "hint" in response:
                 continue
             response["hint"] = (

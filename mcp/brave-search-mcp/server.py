@@ -626,7 +626,8 @@ def brave_search_cli(args: list[str], stdin: str | None = None) -> dict:
     或内联 --goggles 控制来源。--api-key/--config/--base-url 和本地 --goggles @文件 不可用。
 
     响应字段：总是有 `exit_code`、`stdout`、`stderr`（原样）、`timed_out`；输出超 10MiB 时另有
-    `truncated`、`original_bytes` 和 `hint`（内容是截断不是丢弃，缩小 --count 后重试）。
+    `truncated`、`original_bytes_by_stream` 和 `hint`。逐流字段记录各截断流的原始 UTF-8 字节数，
+    兼容字段 `original_bytes` 记录最后一个截断流（两路都超限时为 stderr）。缩小 --count 后重试。
 
     退出码：0 成功；timed_out=true 缩小查询后重试一次；1/2 修正参数；3 服务端凭据或套餐问题，报告 stderr
     不要改 API Key；4 限流，退避重试；5 网络或 Brave 端错误，退避重试一次。若报 "server is at capacity"，
@@ -684,6 +685,7 @@ def _normalize_output(response: dict) -> dict:
             response[key] = encoded[:MAX_OUTPUT_BYTES].decode(errors="ignore")
             response["truncated"] = True
             response["original_bytes"] = len(encoded)
+            response.setdefault("original_bytes_by_stream", {})[key] = len(encoded)
             if "hint" in response:
                 continue
             response["hint"] = (
