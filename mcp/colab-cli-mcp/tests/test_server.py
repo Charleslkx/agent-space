@@ -229,10 +229,11 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         ) as client:
             metadata = await client.get("/.well-known/oauth-authorization-server")
             self.assertEqual(metadata.status_code, 200)
-            self.assertEqual(metadata.json()["issuer"], "https://colab.example.com/")
+            self.assertEqual(metadata.json()["issuer"], "https://colab.example.com")
             protected = await client.get("/.well-known/oauth-protected-resource/mcp")
             self.assertEqual(protected.status_code, 200)
             self.assertEqual(protected.json()["resource"], "https://colab.example.com/mcp")
+            self.assertEqual(protected.json()["authorization_servers"], ["https://colab.example.com"])
             with (
                 patch.object(mcp.auth, "verify_token", AsyncMock(side_effect=identities.get)),
                 patch.object(server, "call_cli", return_value={"exit_code": 0}) as runner,
@@ -302,7 +303,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx2.ASGITransport(app=app), base_url="https://colab.example.com"
         ) as client:
             metadata = (await client.get("/.well-known/oauth-authorization-server")).json()
-            self.assertEqual(metadata["issuer"], "https://colab.example.com/")
+            self.assertEqual(metadata["issuer"], "https://colab.example.com")
             self.assertEqual(metadata["token_endpoint_auth_methods_supported"],
                              ["client_secret_post", "client_secret_basic", "none", "private_key_jwt"])
 
