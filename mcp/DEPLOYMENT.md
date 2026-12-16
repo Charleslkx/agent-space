@@ -257,7 +257,7 @@ GUI 客户端添加远程 URL 并完成 OAuth；具体回调兼容范围见各�
 | VS Code 网页版 | `https://vscode.dev/redirect` |
 | 本机客户端：Claude Code、Codex CLI、Gemini CLI、Cursor 桌面端、VS Code、MCP Inspector 等 | `http://localhost:*`、`http://127.0.0.1:*`、`http://[::1]:*`，任意端口和路径 |
 
-同一份兼容层还处理 FastMCP 4 的两处行为：以 `client_secret_post`／`client_secret_basic` 注册的客户端会拿到并被校验 `client_secret`（Gemini 网页版需要），授权服务器元数据同时列出这两种方式以及 `none`、`private_key_jwt`。`mcp/tests/test_oauth_clients.py` 覆盖白名单一致性和上表各客户端的注册；新增客户端时先把它的完整回调集合加入该测试和全部服务的白名单。
+同一份兼容层还处理 FastMCP 4 的三处行为：以 `client_secret_post`／`client_secret_basic` 注册的客户端会拿到并被校验 `client_secret`（Gemini 网页版需要），授权服务器元数据同时列出这两种方式以及 `none`、`private_key_jwt`；裸域名 OAuth 发现文档的 `issuer`（RFC 8414）、受保护资源元数据的 `authorization_servers`（RFC 9728）及授权回调的 `iss`（RFC 9207）统一省略尾斜杠（兼容 Qoder 等严格执行 RFC 8414 §3.3 的客户端），同时 JWT 验签继续接受升级前签发的带尾斜杠 `iss` 令牌，避免已有客户端会话失效。`mcp/tests/test_oauth_clients.py` 覆盖白名单一致性、上表各客户端的注册及上述 issuer／会话兼容契约；新增客户端时先把它的完整回调集合加入该测试和全部服务的白名单。
 
 在 Gemini 网页版添加自定义 MCP，填入 `https://实际域名/mcp`，在授权页完成 GitHub 登录。[Google OAuth 2.1 接入指南](https://developers.google.com/connected-apps/mcp/oauth)。注册仍被拒绝时，先确认运行中的容器已加载新代码；服务关闭了访问日志，需要定位时在反向代理临时记录 `/register` 的状态码，排查后关闭并删除日志。验收需确认发起授权后能打开同意页，最终完成 GitHub 登录并执行一次第 6 节的最小业务调用。
 
