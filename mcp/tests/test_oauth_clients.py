@@ -165,10 +165,19 @@ class RegistrationTests(unittest.TestCase):
         app = Starlette(routes=provider.get_routes('/mcp'))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=base_url) as client:
             metadata = (await client.get('/.well-known/oauth-authorization-server')).json()
+            self.assertEqual(metadata['issuer'], base_url)
+            self.assertTrue(metadata['authorization_response_iss_parameter_supported'])
+            self.assertEqual(metadata['authorization_endpoint'], f'{base_url}/authorize')
+            self.assertEqual(metadata['token_endpoint'], f'{base_url}/token')
+            self.assertEqual(metadata['registration_endpoint'], f'{base_url}/register')
             methods = metadata['token_endpoint_auth_methods_supported']
             self.assertEqual(methods[:2], ['client_secret_post', 'client_secret_basic'])
             self.assertIn('none', methods)
             self.assertTrue(metadata['client_id_metadata_document_supported'])
+
+            protected = (await client.get('/.well-known/oauth-protected-resource/mcp')).json()
+            self.assertEqual(protected['resource'], f'{base_url}/mcp')
+            self.assertEqual(protected['authorization_servers'], [base_url])
 
             async def register(redirect_uris, method='client_secret_post'):
                 return await client.post('/register', json={
@@ -539,6 +548,374 @@ class RegistrationTests(unittest.TestCase):
             with self.assertRaises(TokenError) as exc_info:
                 await provider.exchange_refresh_token(stored_client, legacy_loaded_rt, ['read:user'])
             self.assertEqual(exc_info.exception.error, 'invalid_grant')
+
+    def test_slashless_issuer_rfc9207_and_legacy_jwt_compatibility(self):
+        for service in _services_under_test():
+            with self.subTest(service=service):
+                try:
+                    module = _load(service)
+                    try:
+                        import httpx
+                    except ImportError:
+                        import httpx2 as httpx
+                    from fastmcp.server.auth.jwt_issuer import JWTIssuer
+                    from fastmcp.server.auth.oauth_proxy.models import (
+                        JTIMapping,
+                        OAuthTransaction,
+                        RefreshTokenMetadata,
+                        UpstreamTokenSet,
+                        _hash_token,
+                    )
+                    from fastmcp.server.auth.providers.github import GitHubProvider
+                    from key_value.aio.stores.memory import MemoryStore
+                    from mcp.client.auth.utils import (
+                        validate_authorization_response_iss,
+                        validate_metadata_issuer,
+                    )
+                    from mcp.server.auth.provider import AuthorizationParams
+                    from mcp.shared.auth import OAuthMetadata
+                    from starlette.applications import Starlette
+                except ImportError as error:
+                    if os.environ.get('MCP_SERVICE'):
+                        raise
+                    self.skipTest(f'{service} dependencies are not installed: {error}')
+                asyncio.run(self._exercise_issuer_compatibility(
+                    service, module, httpx, JWTIssuer,
+                    JTIMapping, OAuthTransaction, RefreshTokenMetadata, UpstreamTokenSet, _hash_token,
+                    GitHubProvider, MemoryStore,
+                    validate_authorization_response_iss, validate_metadata_issuer,
+                    AuthorizationParams, OAuthMetadata, Starlette,
+                ))
+
+    async def _exercise_issuer_compatibility(
+        self, service, module, httpx, JWTIssuer,
+        JTIMapping, OAuthTransaction, RefreshTokenMetadata, UpstreamTokenSet, _hash_token,
+        GitHubProvider, MemoryStore,
+        validate_authorization_response_iss, validate_metadata_issuer,
+        AuthorizationParams, OAuthMetadata, Starlette,
+    ):
+        import time
+        from urllib.parse import parse_qs, urlparse
+
+        base_url = _base_url(service)
+        # Trailing slashes passed directly to the provider must normalize to slashless origin URLs.
+        provider = module._OriginCompatibleGitHubProvider(
+            client_id='client', client_secret='secret', jwt_signing_key='a' * 64,
+            base_url=f'{base_url}/', resource_base_url=f'{base_url}/',
+            required_scopes=['read:user'], client_storage=MemoryStore(),
+            allowed_client_redirect_uris=module.ALLOWED_CLIENT_REDIRECT_URIS,
+        )
+        app = Starlette(routes=provider.get_routes('/mcp'))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=base_url,
+            follow_redirects=False,
+        ) as client:
+            protected = (await client.get('/.well-known/oauth-protected-resource/mcp')).json()
+            self.assertEqual(protected['resource'], f'{base_url}/mcp')
+            self.assertEqual(protected['authorization_servers'], [base_url])
+
+            metadata_json = (await client.get('/.well-known/oauth-authorization-server')).json()
+            self.assertEqual(metadata_json['issuer'], base_url)
+            self.assertTrue(metadata_json['authorization_response_iss_parameter_supported'])
+            oauth_metadata = OAuthMetadata.model_validate(metadata_json)
+            validate_metadata_issuer(oauth_metadata, base_url)
+
+            redirect_uri = 'http://localhost:7777/oauth/callback'
+            registered = (await client.post('/register', json={
+                'client_name': 'issuer-contract',
+                'redirect_uris': [redirect_uri],
+                'grant_types': ['authorization_code', 'refresh_token'],
+                'response_types': ['code'],
+                'token_endpoint_auth_method': 'none',
+            })).json()
+            client_id = registered['client_id']
+
+            # RFC 9207: /authorize error redirect carries slashless `iss` matching metadata.
+            auth_err = await client.get('/authorize', params={
+                'client_id': client_id,
+                'redirect_uri': redirect_uri,
+                'response_type': 'token',
+                'state': 'state-auth-err',
+            })
+            self.assertEqual(auth_err.status_code, 302)
+            auth_err_query = parse_qs(urlparse(auth_err.headers['location']).query)
+            self.assertEqual(auth_err_query.get('iss'), [base_url])
+            validate_authorization_response_iss(auth_err_query['iss'][0], oauth_metadata)
+
+            # RFC 9207: /auth/callback error redirect carries slashless `iss` matching metadata.
+            now = time.time()
+            err_txn_id = 'txn-callback-err'
+            await provider._transaction_store.put(
+                key=err_txn_id,
+                value=OAuthTransaction(
+                    txn_id=err_txn_id,
+                    client_id=client_id,
+                    client_redirect_uri=redirect_uri,
+                    client_state='state-cb-err',
+                    code_challenge='challenge',
+                    code_challenge_method='S256',
+                    scopes=['read:user'],
+                    created_at=now,
+                ),
+                ttl=300,
+            )
+            cb_err = await client.get('/auth/callback', params={
+                'error': 'access_denied',
+                'state': err_txn_id,
+            })
+            self.assertEqual(cb_err.status_code, 302)
+            cb_err_query = parse_qs(urlparse(cb_err.headers['location']).query)
+            self.assertEqual(cb_err_query.get('iss'), [base_url])
+            validate_authorization_response_iss(cb_err_query['iss'][0], oauth_metadata)
+
+            # RFC 9207: /auth/callback success redirect carries slashless `iss` matching metadata.
+            ok_txn_id = 'txn-callback-ok'
+            consent_token = 'consent-tok-ok'
+            await provider._transaction_store.put(
+                key=ok_txn_id,
+                value=OAuthTransaction(
+                    txn_id=ok_txn_id,
+                    client_id=client_id,
+                    client_redirect_uri=redirect_uri,
+                    client_state='state-cb-ok',
+                    code_challenge='challenge',
+                    code_challenge_method='S256',
+                    scopes=['read:user'],
+                    created_at=now,
+                    consent_token=consent_token,
+                ),
+                ttl=300,
+            )
+
+            class _FakeUpstreamClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def fetch_token(self, **kwargs):
+                    return {
+                        'access_token': 'upstream-ok-token',
+                        'token_type': 'Bearer',
+                        'scope': 'read:user',
+                    }
+
+            cookie_name = provider._consent_binding_cookie_name(ok_txn_id)
+            cookie_value = provider._sign_cookie(consent_token)
+            with patch.object(provider, '_upstream_oauth_client', return_value=_FakeUpstreamClient()):
+                cb_ok = await client.get(
+                    '/auth/callback',
+                    params={'code': 'idp-code-ok', 'state': ok_txn_id},
+                    headers={'cookie': f'{cookie_name}={cookie_value}'},
+                )
+            self.assertEqual(cb_ok.status_code, 302)
+            cb_ok_query = parse_qs(urlparse(cb_ok.headers['location']).query)
+            self.assertIn('code', cb_ok_query)
+            self.assertEqual(cb_ok_query.get('iss'), [base_url])
+            validate_authorization_response_iss(cb_ok_query['iss'][0], oauth_metadata)
+
+        # Legacy trailing-slash FastMCP JWTs remain valid for load, refresh, and revoke.
+        stored_client = await provider.get_client(client_id)
+        legacy_issuer = JWTIssuer(
+            issuer=f'{base_url}/',
+            audience=f'{base_url}/mcp',
+            signing_key=provider._jwt_signing_key,
+        )
+        identity = {'sub': '12345', 'login': 'Your-GitHub-Login', 'scopes': ['read:user']}
+        now = time.time()
+        legacy_ut_id = 'legacy-slash-ut'
+        legacy_access_jti = 'legacy-slash-access-jti'
+        legacy_refresh_jti = 'legacy-slash-refresh-jti'
+        legacy_access = legacy_issuer.issue_access_token(
+            client_id=client_id,
+            scopes=['read:user'],
+            jti=legacy_access_jti,
+            expires_in=3600,
+            upstream_claims=identity,
+        )
+        legacy_refresh = legacy_issuer.issue_refresh_token(
+            client_id=client_id,
+            scopes=['read:user'],
+            jti=legacy_refresh_jti,
+            expires_in=7200,
+            upstream_claims=identity,
+        )
+        await provider._upstream_token_store.put(
+            key=legacy_ut_id,
+            value=UpstreamTokenSet(
+                upstream_token_id=legacy_ut_id,
+                access_token='upstream-legacy-slash',
+                refresh_token=None,
+                refresh_token_expires_at=None,
+                expires_at=now + 3600,
+                token_type='Bearer',
+                scope='read:user',
+                client_id=client_id,
+                created_at=now,
+                raw_token_data={'access_token': 'upstream-legacy-slash', 'scope': 'read:user'},
+                upstream_claims=identity,
+            ),
+            ttl=7200,
+        )
+        await provider._jti_mapping_store.put(
+            key=legacy_access_jti,
+            value=JTIMapping(jti=legacy_access_jti, upstream_token_id=legacy_ut_id, created_at=now),
+            ttl=3600,
+        )
+        await provider._jti_mapping_store.put(
+            key=legacy_refresh_jti,
+            value=JTIMapping(jti=legacy_refresh_jti, upstream_token_id=legacy_ut_id, created_at=now),
+            ttl=7200,
+        )
+        await provider._refresh_token_store.put(
+            key=_hash_token(legacy_refresh),
+            value=RefreshTokenMetadata(
+                client_id=client_id,
+                scopes=['read:user'],
+                expires_at=int(now) + 7200,
+                created_at=now,
+            ),
+            ttl=7200,
+        )
+
+        loaded_legacy = await provider.load_access_token(legacy_access)
+        self.assertIsNotNone(loaded_legacy)
+        self.assertEqual(loaded_legacy.claims.get('login'), 'Your-GitHub-Login')
+        self.assertEqual(loaded_legacy.scopes, ['read:user'])
+
+        loaded_legacy_rt = await provider.load_refresh_token(stored_client, legacy_refresh)
+        self.assertIsNotNone(loaded_legacy_rt)
+        refreshed = await provider.exchange_refresh_token(stored_client, loaded_legacy_rt, ['read:user'])
+        self.assertEqual(provider.jwt_issuer.verify_token(refreshed.access_token)['iss'], base_url)
+        self.assertEqual(
+            provider.jwt_issuer.verify_token(refreshed.refresh_token, expected_token_use='refresh')['iss'],
+            base_url,
+        )
+
+        # Revoking a legacy trailing-slash refresh token must end the entire grant locally.
+        revoke_ut_id = 'legacy-slash-revoke-ut'
+        revoke_access_jti = 'legacy-slash-revoke-access-jti'
+        revoke_refresh_jti = 'legacy-slash-revoke-refresh-jti'
+        revoke_access = legacy_issuer.issue_access_token(
+            client_id=client_id,
+            scopes=['read:user'],
+            jti=revoke_access_jti,
+            expires_in=3600,
+            upstream_claims=identity,
+        )
+        revoke_refresh = legacy_issuer.issue_refresh_token(
+            client_id=client_id,
+            scopes=['read:user'],
+            jti=revoke_refresh_jti,
+            expires_in=7200,
+            upstream_claims=identity,
+        )
+        await provider._upstream_token_store.put(
+            key=revoke_ut_id,
+            value=UpstreamTokenSet(
+                upstream_token_id=revoke_ut_id,
+                access_token='upstream-legacy-revoke',
+                refresh_token=None,
+                refresh_token_expires_at=None,
+                expires_at=now + 3600,
+                token_type='Bearer',
+                scope='read:user',
+                client_id=client_id,
+                created_at=now,
+                raw_token_data={'access_token': 'upstream-legacy-revoke', 'scope': 'read:user'},
+                upstream_claims=identity,
+            ),
+            ttl=7200,
+        )
+        await provider._jti_mapping_store.put(
+            key=revoke_access_jti,
+            value=JTIMapping(jti=revoke_access_jti, upstream_token_id=revoke_ut_id, created_at=now),
+            ttl=3600,
+        )
+        await provider._jti_mapping_store.put(
+            key=revoke_refresh_jti,
+            value=JTIMapping(jti=revoke_refresh_jti, upstream_token_id=revoke_ut_id, created_at=now),
+            ttl=7200,
+        )
+        await provider._refresh_token_store.put(
+            key=_hash_token(revoke_refresh),
+            value=RefreshTokenMetadata(
+                client_id=client_id,
+                scopes=['read:user'],
+                expires_at=int(now) + 7200,
+                created_at=now,
+            ),
+            ttl=7200,
+        )
+        revoke_rt_obj = await provider.load_refresh_token(stored_client, revoke_refresh)
+        self.assertIsNotNone(revoke_rt_obj)
+        await provider.revoke_token(revoke_rt_obj)
+        self.assertIsNone(await provider.load_access_token(revoke_access))
+        self.assertIsNone(await provider.load_refresh_token(stored_client, revoke_refresh))
+
+        # Negative security boundaries on legacy JWT verification fallback.
+        for bad_iss in ('https://evil.example.com', f'{base_url}//', f'{base_url}/extra'):
+            bad_issuer = JWTIssuer(
+                issuer=bad_iss,
+                audience=f'{base_url}/mcp',
+                signing_key=provider._jwt_signing_key,
+            )
+            bad_token = bad_issuer.issue_access_token(
+                client_id=client_id, scopes=['read:user'], jti='bad-iss-jti', expires_in=3600,
+                upstream_claims=identity,
+            )
+            with self.assertRaises(Exception):
+                provider.jwt_issuer.verify_token(bad_token)
+            self.assertIsNone(await provider.load_access_token(bad_token))
+
+        expired_legacy = legacy_issuer.issue_access_token(
+            client_id=client_id, scopes=['read:user'], jti='expired-legacy-jti', expires_in=-10,
+            upstream_claims=identity,
+        )
+        with self.assertRaises(Exception):
+            provider.jwt_issuer.verify_token(expired_legacy)
+
+        wrong_aud_legacy = JWTIssuer(
+            issuer=f'{base_url}/',
+            audience=f'{base_url}/other',
+            signing_key=provider._jwt_signing_key,
+        ).issue_access_token(
+            client_id=client_id, scopes=['read:user'], jti='wrong-aud-jti', expires_in=3600,
+            upstream_claims=identity,
+        )
+        with self.assertRaises(Exception):
+            provider.jwt_issuer.verify_token(wrong_aud_legacy)
+
+        tampered_legacy = legacy_access[:-1] + ('A' if legacy_access[-1] != 'A' else 'B')
+        with self.assertRaises(Exception):
+            provider.jwt_issuer.verify_token(tampered_legacy)
+
+        with self.assertRaises(Exception):
+            provider.jwt_issuer.verify_token(legacy_refresh, expected_token_use='access')
+        with self.assertRaises(Exception):
+            provider.jwt_issuer.verify_token(legacy_access, expected_token_use='refresh')
+
+        # lark-doc root-resource rewrite must still normalize `base_url` -> `base_url/mcp`.
+        if service == 'lark-doc':
+            captured = {}
+
+            async def fake_super_authorize(self_obj, client_arg, params_arg):
+                captured['resource'] = params_arg.resource
+                return f'{base_url}/consent?txn_id=fake'
+
+            params = AuthorizationParams(
+                state='s-lark',
+                scopes=['read:user'],
+                code_challenge='c-lark',
+                redirect_uri=redirect_uri,
+                redirect_uri_provided_explicitly=True,
+                resource=base_url,
+            )
+            with patch.object(GitHubProvider, 'authorize', fake_super_authorize):
+                await provider.authorize(stored_client, params)
+            self.assertEqual(captured.get('resource'), f'{base_url}/mcp')
 
 
 if __name__ == '__main__':
