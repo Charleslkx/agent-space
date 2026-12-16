@@ -30,13 +30,14 @@ from pathlib import Path
 from typing import Annotated, Iterator, Literal
 
 import httpx2
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, TypeAdapter
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from urllib.parse import urljoin, urlparse
 
 from fastmcp import FastMCP
 from fastmcp.server.auth import AccessToken, AuthContext
+from fastmcp.server.auth.jwt_issuer import JWTIssuer
 from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.auth.oauth_proxy.models import (
     JTIMapping,
@@ -331,16 +332,60 @@ def _static_token() -> str:
     return token
 
 
+_ORIGIN_URL_ADAPTER = TypeAdapter(
+    AnyHttpUrl,
+    config=ConfigDict(url_preserve_empty_path=True),
+)
+
+
+def _origin_url(url: AnyHttpUrl | str) -> AnyHttpUrl:
+    return _ORIGIN_URL_ADAPTER.validate_python(str(url).rstrip("/"))
+
+
+class _TrailingSlashCompatibleJWTIssuer(JWTIssuer):
+    """Issue slashless-issuer JWTs while still verifying legacy trailing-slash tokens."""
+
+    def __init__(self, issuer: str, audience: str, signing_key: bytes):
+        canonical = issuer.rstrip("/")
+        super().__init__(issuer=canonical, audience=audience, signing_key=signing_key)
+        self._legacy_issuer = JWTIssuer(
+            issuer=f"{canonical}/",
+            audience=audience,
+            signing_key=signing_key,
+        )
+
+    def verify_token(self, token: str, expected_token_use: str = "access") -> dict:
+        try:
+            return super().verify_token(token, expected_token_use=expected_token_use)
+        except Exception as error:
+            if "issuer" not in str(error).lower():
+                raise
+            return self._legacy_issuer.verify_token(
+                token, expected_token_use=expected_token_use
+            )
+
+
 class _OriginCompatibleGitHubProvider(GitHubProvider):
     """Handle narrowly scoped compatibility differences in MCP OAuth clients."""
 
     def __init__(self, *args, **kwargs):
+        for key in ("base_url", "resource_base_url", "issuer_url"):
+            if kwargs.get(key) is not None:
+                kwargs[key] = _origin_url(kwargs[key])
         kwargs.setdefault(
             "fastmcp_access_token_expiry_seconds",
             LOCAL_ACCESS_TOKEN_EXPIRY_SECONDS,
         )
         kwargs.setdefault("cache_ttl_seconds", GITHUB_VERIFY_CACHE_TTL_SECONDS)
         super().__init__(*args, **kwargs)
+
+    def set_mcp_path(self, mcp_path: str | None) -> None:
+        super().set_mcp_path(mcp_path)
+        self._jwt_issuer = _TrailingSlashCompatibleJWTIssuer(
+            issuer=str(self.issuer_url),
+            audience=str(self._resource_url),
+            signing_key=self._jwt_signing_key,
+        )
 
     async def _extract_upstream_claims(self, idp_tokens: dict) -> dict:
         """Verify GitHub identity once at login and embed it in FastMCP JWTs."""

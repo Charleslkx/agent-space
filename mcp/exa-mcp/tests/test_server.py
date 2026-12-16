@@ -269,6 +269,26 @@ class AuthProviderTests(unittest.TestCase):
         module = load_server(EXA_MCP_STATIC_TOKENS=f"approved-user:{VALID_TOKEN}")
         self.assertIsNone(asyncio.run(module.AUTH_PROVIDER.verify_token(VALID_TOKEN[:-1])))
 
+    def test_static_channel_preserves_slashless_oauth_metadata(self):
+        import httpx2 as httpx
+        from starlette.applications import Starlette
+
+        module = load_server(EXA_MCP_STATIC_TOKENS=f"approved-user:{VALID_TOKEN}")
+        app = Starlette(routes=module.AUTH_PROVIDER.get_routes("/mcp"))
+
+        async def fetch():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="https://exa.example.com",
+            ) as client:
+                metadata = (await client.get("/.well-known/oauth-authorization-server")).json()
+                protected = (await client.get("/.well-known/oauth-protected-resource/mcp")).json()
+                return metadata, protected
+
+        metadata, protected = asyncio.run(fetch())
+        self.assertEqual(metadata["issuer"], "https://exa.example.com")
+        self.assertEqual(protected["authorization_servers"], ["https://exa.example.com"])
+
 
 class AuthorizationTests(unittest.TestCase):
     class _Token:

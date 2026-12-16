@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 from cryptography.fernet import Fernet
 from fastmcp import FastMCP
 from fastmcp.server.auth import AccessToken, AuthContext
+from fastmcp.server.auth.jwt_issuer import JWTIssuer
 from fastmcp.server.auth.oauth_proxy.models import (
     JTIMapping,
     ProxyDCRClient,
@@ -32,6 +33,7 @@ from fastmcp.server.auth.providers.github import GitHubProvider
 from fastmcp.server.middleware import AuthMiddleware
 from mcp.server.auth.provider import TokenError
 from mcp.shared.auth import OAuthToken
+from pydantic import AnyHttpUrl, ConfigDict, TypeAdapter
 from starlette.routing import Route
 from key_value.aio.stores.redis import RedisStore
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
@@ -168,16 +170,60 @@ BLOCKED_BOOLEAN_FLAGS = {
 }
 
 
+_ORIGIN_URL_ADAPTER = TypeAdapter(
+    AnyHttpUrl,
+    config=ConfigDict(url_preserve_empty_path=True),
+)
+
+
+def _origin_url(url: AnyHttpUrl | str) -> AnyHttpUrl:
+    return _ORIGIN_URL_ADAPTER.validate_python(str(url).rstrip("/"))
+
+
+class _TrailingSlashCompatibleJWTIssuer(JWTIssuer):
+    """Issue slashless-issuer JWTs while still verifying legacy trailing-slash tokens."""
+
+    def __init__(self, issuer: str, audience: str, signing_key: bytes):
+        canonical = issuer.rstrip("/")
+        super().__init__(issuer=canonical, audience=audience, signing_key=signing_key)
+        self._legacy_issuer = JWTIssuer(
+            issuer=f"{canonical}/",
+            audience=audience,
+            signing_key=signing_key,
+        )
+
+    def verify_token(self, token: str, expected_token_use: str = "access") -> dict:
+        try:
+            return super().verify_token(token, expected_token_use=expected_token_use)
+        except Exception as error:
+            if "issuer" not in str(error).lower():
+                raise
+            return self._legacy_issuer.verify_token(
+                token, expected_token_use=expected_token_use
+            )
+
+
 class _OriginCompatibleGitHubProvider(GitHubProvider):
     """Handle Claude Code's published CIMD client when metadata retrieval fails."""
 
     def __init__(self, *args, **kwargs):
+        for key in ("base_url", "resource_base_url", "issuer_url"):
+            if kwargs.get(key) is not None:
+                kwargs[key] = _origin_url(kwargs[key])
         kwargs.setdefault(
             "fastmcp_access_token_expiry_seconds",
             LOCAL_ACCESS_TOKEN_EXPIRY_SECONDS,
         )
         kwargs.setdefault("cache_ttl_seconds", GITHUB_VERIFY_CACHE_TTL_SECONDS)
         super().__init__(*args, **kwargs)
+
+    def set_mcp_path(self, mcp_path: str | None) -> None:
+        super().set_mcp_path(mcp_path)
+        self._jwt_issuer = _TrailingSlashCompatibleJWTIssuer(
+            issuer=str(self.issuer_url),
+            audience=str(self._resource_url),
+            signing_key=self._jwt_signing_key,
+        )
 
     async def _extract_upstream_claims(self, idp_tokens: dict) -> dict:
         """Verify GitHub identity once at login and embed it in FastMCP JWTs."""
