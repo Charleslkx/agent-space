@@ -7,7 +7,6 @@ base_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 env_file='/etc/lark-cli-mcp.env'
 redis_env_file='/etc/lark-cli-mcp.redis.env'
 caddy_file='/etc/caddy/Caddyfile'
-caddy_backup="${caddy_file}.before-lark-cli-mcp-$(date +%Y%m%d-%H%M%S)"
 
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
@@ -28,6 +27,7 @@ bash "$base_dir/../scripts/check-python.sh" --setup
 
 read -r -p 'Public MCP hostname (for example, lark.example.com): ' domain
 valid_hostname "$domain" || fail 'hostname must be a DNS hostname such as lark.example.com'
+DOMAIN="$domain" bash "$base_dir/../scripts/caddy.sh" lark-cli-mcp render >/dev/null
 getent hosts "$domain" >/dev/null || fail "$domain has no DNS result"
 
 read -r -p 'GitHub OAuth client ID: ' github_client_id
@@ -73,32 +73,10 @@ cd "$base_dir"
 python3 ../scripts/prepare-python.py lark-cli-mcp
 bash scripts/prepare-cli.sh
 docker compose build
-docker compose up -d
+docker compose up -d --wait --wait-timeout 180
 docker compose ps
 
-cp "$caddy_file" "$caddy_backup"
-{
-  printf '\n# Lark CLI MCP: TLS terminates here; upstream remains loopback-only.\n'
-  printf '%s {\n' "$domain"
-  printf '\treverse_proxy 127.0.0.1:8768 {\n'
-  printf '\t\tflush_interval -1\n'
-  printf '\t\ttransport http {\n'
-  printf '\t\t\tread_timeout 120s\n'
-  printf '\t\t\twrite_timeout 120s\n'
-  printf '\t\t}\n'
-  printf '\t}\n'
-  printf '}\n'
-} >>"$caddy_file"
-
-if ! caddy validate --config "$caddy_file" --adapter caddyfile; then
-  cp "$caddy_backup" "$caddy_file"
-  fail "Caddy validation failed; restored $caddy_file from backup"
-fi
-if ! systemctl reload caddy; then
-  cp "$caddy_backup" "$caddy_file"
-  systemctl reload caddy || true
-  fail "Caddy reload failed; restored $caddy_file from backup"
-fi
+DOMAIN="$domain" bash ../scripts/caddy.sh lark-cli-mcp install
 
 printf '\nDeployment started. Caddy will obtain TLS automatically for https://%s.\n' "$domain"
 printf 'Complete the shared Lark identity setup in a real terminal:\n'

@@ -9,7 +9,7 @@
 ```mermaid
 sequenceDiagram
     participant C as 客户端
-    participant N as nginx :443
+    participant N as Caddy :443
     participant P as exa-mcp :8769
     participant R as Redis
     participant G as GitHub
@@ -100,7 +100,7 @@ Claude Code 发布的 CIMD 客户端在元数据拉取失败时会走 `_OriginCo
 | 层 | 超时 | 原因 |
 |---|---|---|
 | 上游 HTTP 读 | 800s（`UPSTREAM_TIMEOUT_SECONDS`） | 为耗时上游工具预留调用时间 |
-| nginx `proxy_read_timeout` | 900s | 必须大于上面的 800s，否则长跑在 nginx 这层先被截断 |
+| 入口代理读取超时 | 900s | 必须大于上面的 800s，以免长跑被代理截断 |
 | 启动探测 | 20s | 只做一次 `initialize` + `tools/list` |
 
 上游运行和续跑语义以当前工具 schema 为准；网络超时不表示上游任务已停止。
@@ -133,10 +133,10 @@ Claude Code 发布的 CIMD 客户端在元数据拉取失败时会走 `_OriginCo
 | `tools/list` 是空的，但登录成功了 | 登录名不在 `EXA_MCP_GITHUB_USERS` 里。`AuthMiddleware` 的设计是过滤掉工具而非报错，所以表现为空列表 |
 | 静态 token 客户端报 `Unauthorized` | 检查本地 bearer token、白名单和轮换状态 |
 | 静态 token 配了但容器起不来 | token 短于 32 字符，或对应 login 不在 `EXA_MCP_GITHUB_USERS` 里。日志会指明是哪一条 |
-| `agent_run` 长跑被切断 | 检查 nginx 的 `proxy_read_timeout` 是否仍是 900s。若上游返回运行中状态及 ID，按当前 schema 续等；单纯超时应先确认原任务状态 |
+| `agent_run` 长跑被切断 | 检查入口代理的读取超时是否仍是 900s。若上游返回运行中状态及 ID，按当前 schema 续等；单纯超时应先确认原任务状态 |
 | 工具调用报 `server is at capacity` | 并发已满，**本次什么都没执行**，几秒后重试即可。要提高上限请同时上调 `EXA_MCP_MAX_CONCURRENCY` 和 compose 里的 `mem_limit`/`pids_limit` |
-| `/register` 返回 429 | nginx 对 OAuth 动态注册限流 10r/m。正常客户端每次安装只注册一次，触发说明有异常重试 |
-| 回调 404 | nginx 必须代理**所有路径**，不能只配 `/mcp`。`/auth/callback`、`/register`、`/.well-known/*` 都要能通 |
+| `/register` 返回 429 | 使用 Nginx 备选入口时，OAuth 动态注册限流 10r/m。正常客户端每次安装只注册一次，触发说明有异常重试 |
+| 回调 404 | 入口必须代理**所有路径**，不能只配 `/mcp`。`/auth/callback`、`/register`、`/.well-known/*` 都要能通 |
 | 换了 `EXA_MCP_STORAGE_KEY` 后所有客户端要重新登录 | 预期行为，旧的加密注册无法解密。`EXA_MCP_JWT_SIGNING_KEY` 同理 |
 
 ## 8. 与官方 MCP 的差异

@@ -1,0 +1,10 @@
+.venv
+__pycache__
+*.pyc
+.env
+.lark_publish
+tests
+
+deploy/.python-candidate-*
+deploy/python/.venv/
+deploy/python.backup-*/

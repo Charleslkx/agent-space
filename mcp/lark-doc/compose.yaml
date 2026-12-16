@@ -1,0 +1,57 @@
+services:
+  state-init:
+    image: busybox:1.37
+    user: "0:0"
+    command: ["sh", "-ec", "chown 10001:10001 /state /work; chmod 700 /state /work"]
+    volumes:
+      - lark-state:/state
+      - lark-work:/work
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+    restart: "no"
+
+  mcp:
+    build: .
+    env_file: ${LARK_DOC_ENV_FILE:-/etc/lark-doc.env}
+    environment:
+      LARK_MCP_RUNTIME: compose
+      HOME: /var/lib/lark-doc
+      XDG_CONFIG_HOME: /var/lib/lark-doc/config
+      XDG_DATA_HOME: /var/lib/lark-doc/data
+    depends_on:
+      state-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - lark-state:/var/lib/lark-doc
+      - lark-work:/app/.lark_publish
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 512m
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 2).close()"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  lark-state:
+  lark-work:

@@ -14,7 +14,7 @@ Ubuntu／Debian 统一按 [Linux 部署运行手册](../DEPLOYMENT.md)执行。�
 | 配置前缀 | `LARK_CLI_MCP` |
 | 配置详情 | [CONFIGURATION.md](CONFIGURATION.md) |
 
-完整流程包含独立 GitHub OAuth App、服务启动、Nginx 模板渲染、TLS 证书、OAuth 和真实工具调用验收。仅启动进程不能视为部署完成。各服务配置与工具边界见配置详情；Agent 工具契约见 [AGENTS.md](AGENTS.md)。
+完整流程包含独立 GitHub OAuth App、服务启动、Caddy 站点发布、HTTPS、OAuth 和真实工具调用验收。仅启动进程不能视为部署完成。各服务配置与工具边界见配置详情；Agent 工具契约见 [AGENTS.md](AGENTS.md)。
 
 首次安装获取官方最新稳定版，执行 `sudo bash scripts/prepare-cli.sh` 保存本机版本记录后构建；已安装后的调试、修改和重建沿用该版本。显式执行 `sudo scripts/update-cli.sh` 才升级。
 

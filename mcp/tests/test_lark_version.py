@@ -71,6 +71,25 @@ esac
         self.assertEqual((self.root/'Dockerfile').read_text(),'test Dockerfile unchanged')
         self.assertEqual((self.root/'compose.yaml').read_text(),'test Compose unchanged')
 
+    def test_lark_doc_update_reuses_lark_cli_logic_with_its_own_record(self):
+        source_root = SCRIPT.parents[2]
+        doc_scripts = self.base/'lark-doc/scripts'
+        cli_scripts = self.base/'lark-cli-mcp/scripts'
+        doc_scripts.mkdir(parents=True)
+        cli_scripts.mkdir(parents=True)
+        for name in ('prepare-cli.sh', 'update-cli.sh'):
+            shutil.copy2(source_root/'lark-doc/scripts'/name, doc_scripts/name)
+            shutil.copy2(source_root/'lark-cli-mcp/scripts'/name, cli_scripts/name)
+        result = subprocess.run(
+            ['bash', str(doc_scripts/'update-cli.sh')],
+            env={**self.env, 'MOCK_CONTAINER': 'existing'}, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((doc_scripts.parent/'deploy/lark-cli.version').read_text().strip(), '9.9.9')
+        self.assertFalse(self.record.exists())
+        self.assertFalse((cli_scripts.parent/'deploy/lark-cli.version').exists())
+        self.assertIn('lark-doc-rollback:', result.stdout)
+
     def test_failed_upgrade_restores_installed_record_and_image(self):
         for flag in ['MOCK_BUILD_FAIL','MOCK_UP_FAIL_ONCE']:
             with self.subTest(flag=flag):

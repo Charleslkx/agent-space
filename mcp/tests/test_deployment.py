@@ -12,6 +12,23 @@ SERVICES = {'brave-search-mcp': 8766, 'firecrawl-mcp': 8767,
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_all_caddy_sites_preserve_backend_ports_and_proxy_limits(self):
+        for service, port in SERVICES.items():
+            with self.subTest(service=service):
+                domain = f'{service}.example.com'
+                result = subprocess.run(
+                    ['bash', str(ROOT / 'scripts/caddy.sh'), service, 'render'],
+                    env={**os.environ, 'DOMAIN': domain}, text=True, capture_output=True,
+                    check=True)
+                size = {'lark-doc': 32, 'colab-cli-mcp': 8}.get(service, 2) * 1024**2
+                timeout = {'exa-mcp': 900, 'lark-cli-mcp': 190}.get(service, 300)
+                self.assertTrue(result.stdout.startswith(f'{domain} {{\n'))
+                self.assertIn(f'reverse_proxy 127.0.0.1:{port} {{', result.stdout)
+                self.assertIn(f'max_size {size}\n', result.stdout)
+                self.assertIn(f'read_timeout {timeout}s\n', result.stdout)
+                self.assertIn(f'write_timeout {timeout}s\n', result.stdout)
+                self.assertIn('log_skip\n', result.stdout)
+
     def test_all_sites_render_for_custom_hosts_without_nginx_variable_expansion(self):
         zones = []
         for service, port in SERVICES.items():
@@ -38,7 +55,8 @@ class DeploymentTests(unittest.TestCase):
                        'a..example.com', '-a.example.com', 'a-.example.com',
                        'A.example.com', 'a' * 64 + '.example.com',
                        'example.com;id', 'example.com\nfoo']:
-            for script, args in [('nginx.sh', ['exa-mcp', 'tls']),
+            for script, args in [('caddy.sh', ['exa-mcp', 'install']),
+                                 ('nginx.sh', ['exa-mcp', 'tls']),
                                  ('linux.sh', ['exa-mcp', '8769', 'install'])]:
                 with self.subTest(domain=domain, script=script):
                     result = subprocess.run(['bash', str(ROOT / 'scripts' / script), *args],

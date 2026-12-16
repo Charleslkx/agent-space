@@ -10,11 +10,11 @@
 
 ## 1. 环境要求
 
-本地开发支持 macOS／Linux，应用使用 Python 3.11+；准备脚本需要 Python 3.10+、venv／ensurepip，并自行管理隔离 uv，无需全局安装 uv。先按[统一部署预检](../DEPLOYMENT.md#21-python-与非默认工具预检)确认运行环境。服务器的 Python／uv 按运行手册安装，原生 `lark-cli` 首次取最新稳定 release，已安装后沿用现有版本，不依赖 Node.js 或部署用户的个人 PATH。CLI 必须支持 `config init --new`；升级前通过能力验收。
+本地开发支持 macOS／Linux，应用使用 Python 3.11+；准备脚本需要 Python 3.10+、venv／ensurepip，并自行管理隔离 uv，无需全局安装 uv。先按[统一部署预检](../DEPLOYMENT.md#21-python-与非默认工具预检)确认运行环境。Compose 镜像包含 Python 和官方 `lark-cli`。首次安装解析稳定版本，重建沿用版本记录。CLI 必须支持 `config init --new`；升级前通过能力验收。
 
 ## 2. 飞书应用创建与绑定
 
-每个独立部署必须先让服务器端 `lark-cli` 绑定一个飞书应用；该应用提供开放接口凭证与 scope，不是飞书智能体。开发机已有配置不会随项目分发，必须在目标服务器上以最终服务账户完成一次。
+每个独立部署必须先让服务器端 `lark-cli` 绑定一个飞书应用；该应用提供开放接口凭证与 scope，不是飞书智能体。开发机已有配置不会随项目分发，在目标服务的容器内完成并保存在状态卷。
 
 推荐通过 MCP 完成无密钥创建流程：
 
@@ -28,13 +28,13 @@
 完成应用绑定后再授权用户身份；文档、云空间、Wiki、电子表格和多维表格操作需要应用后台 scope 与用户授权同时具备：
 
 ```bash
-lark-cli auth login --domain docs --domain drive --domain wiki --domain sheets --domain base --no-wait --json
-lark-cli auth status --json --verify
+sudo docker compose exec mcp lark-cli auth login --domain docs --domain drive --domain wiki --domain sheets --domain base --no-wait --json
+sudo docker compose exec mcp lark-cli auth status --json --verify
 ```
 
-授权命令返回验证链接时在浏览器完成授权。缺少 scope 时按 CLI 错误里的 `console_url` 在开发者后台开通，再重新执行最小范围授权。systemd 部署时，应用绑定和用户授权都必须以服务账户、下文同一组 `HOME`/XDG 路径完成；不要以部署账户配置后再切换服务账户。
+授权命令返回验证链接时在浏览器完成授权。缺少 scope 时按 CLI 错误里的 `console_url` 在开发者后台开通，再重新执行最小范围授权。在 Compose 部署中，通过 `docker compose exec mcp` 操作可沿用容器服务用户及同一组 `HOME` 和 XDG 路径。
 
-服务不会自动升级；首次安装使用最新稳定 CLI，之后调试和修改使用当时已安装版本，明确升级时再更换并验证能力。CLI 在 JSON 中返回 `_notice.update` 时，`check_lark_cli` 会把它作为 `update_notice` 转交客户端；当前操作继续执行，由用户决定是否手动运行 `lark-cli update`。
+服务不会自动升级；首次安装使用最新稳定 CLI，之后调试和修改使用当时已安装版本，明确升级时再更换并验证能力。CLI 在 JSON 中返回 `_notice.update` 时，`check_lark_cli` 会把它作为 `update_notice` 转交客户端；当前操作继续执行，需要升级时使用 `sudo bash scripts/update-cli.sh` 重建镜像。
 
 ## 3. 安装与测试
 
@@ -45,13 +45,13 @@ cd mcp/lark-doc
 python3 ../scripts/prepare-python.py lark-doc --native
 ```
 
-HTTP 传输在没有配置认证时拒绝启动。回环绑定不构成安全边界 —— 服务器部署正是 nginx 反代 `127.0.0.1:8765`，漏配 `LARK_MCP_AUTH_MODE` 就等于把可读写全部飞书文档的服务暴露到公网。本机跑一次冒烟测试可以显式豁免：
+HTTP 传输在没有配置认证时拒绝启动。回环绑定不构成安全边界 —— 服务器部署由入口代理转发至 `127.0.0.1:8765`，漏配 `LARK_MCP_AUTH_MODE` 就等于把可读写全部飞书文档的服务暴露到公网。本机跑一次冒烟测试可以显式豁免：
 
 ```bash
 deploy/python/.venv/bin/python scripts/mcp_server.py --transport http --host 127.0.0.1 --port 8765 --allow-unauthenticated
 ```
 
-`--allow-unauthenticated` 仅限没有任何反向代理的开发机，绝不写进服务器的 systemd `ExecStart`。
+`--allow-unauthenticated` 仅限没有任何反向代理的开发机，服务器的 Compose 启动命令始终要求认证。
 
 ## 4. Codex 安装
 
@@ -75,7 +75,7 @@ deploy/python/.venv/bin/python scripts/mcp_server.py --transport http --host 127
 | TLS 证书与私钥 | 直接公网模式必需 | 通过 `--tls-cert`、`--tls-key` 传入 |
 | `--allow-unauthenticated` | 仅本地开发 | HTTP 传输未配置认证时默认拒绝启动；该开关是唯一的豁免，不要用于任何被反向代理的实例 |
 
-固定边界：单批 100 项、每项正文 10 MiB、媒体 20 MiB、每次 `lark-cli` 60 秒；`create_media_upload` 每次最多 50 项，上传链接 10 分钟有效且只能使用一次。Nginx 另有限制单个请求体大小（模板为 32 MiB，同时覆盖 20 MiB 原始 `PUT` 与其 base64 编码）；若改用其他反向代理，须设置不低于该值的上限并代理 `/media/upload/` 路径。批量请求还需按请求总大小拆分。
+固定边界：单批 100 项、每项正文 10 MiB、媒体 20 MiB、每次 `lark-cli` 60 秒；`create_media_upload` 每次最多 50 项，上传链接 10 分钟有效且只能使用一次。入口代理限制单个请求体大小（模板为 32 MiB，同时覆盖 20 MiB 原始 `PUT` 与其 base64 编码）；若改用其他反向代理，须设置不低于该值的上限并代理 `/media/upload/` 路径。批量请求还需按请求总大小拆分。
 
 ## 6. 远程客户端 OAuth
 
@@ -86,11 +86,11 @@ deploy/python/.venv/bin/python scripts/mcp_server.py --transport http --host 127
 - Homepage URL：`https://{your-domain}`
 - Authorization callback URL：`https://{your-domain}/auth/callback`
 
-环境变量在服务进程启动前由 systemd 的 `EnvironmentFile` 加载；使用运行手册的 `.env.example`，首次创建且保留已有文件，不在普通 shell 中读取 root 所有的环境文件。
+Compose 在创建服务容器时读取 `/etc/lark-doc.env`；使用运行手册的 `.env.example`，首次创建且保留已有文件，不在普通 shell 中读取 root 所有的环境文件。
 
-Ubuntu／Debian 的完整安装、服务账户、固定 PATH、目录权限、Nginx 模板、证书续期与升级回滚，统一执行 [部署运行手册](../DEPLOYMENT.md)。完整单元文件为 `deploy/lark-doc-mcp.service`，代码路径为 `/opt/mcp/lark-doc`，状态目录为 `/var/lib/lark-doc`。
+Ubuntu／Debian 的安装、Caddy 站点、证书续期与升级回滚见[统一部署手册](../DEPLOYMENT.md)。Compose 将飞书凭据和 OAuth 状态保存在 `lark-state` 卷，容器内路径为 `/var/lib/lark-doc`。
 
-服务的 `NoNewPrivileges=true` 禁止通过 sudo 提权，默认部署下 `schedule_mcp_restart` 无法完成提权重启；管理员使用 `sudo systemctl restart lark-doc-mcp`。其他文档操作不依赖该工具。服务运行时仅 `.lark_publish` 和状态目录可写，升级由管理员管理代码和虚拟环境。
+经确认调用 `schedule_mcp_restart` 后，服务会延时退出，由 Compose 重启。管理员也可执行 `sudo docker compose restart mcp`。
 
 在支持远程 MCP OAuth 的客户端创建连接器，填写 `https://{your-domain}/mcp` 并完成 GitHub 授权；客户端界面以当前版本为准。
 
@@ -110,7 +110,7 @@ Claude Code 使用动态 localhost 回调端口；服务器已允许 `localhost`
 
 ## 7. 直接 TLS 模式
 
-默认使用 Nginx 终止 TLS。需要直接 TLS 时，服务支持 `--tls-cert`／`--tls-key`；`LARK_MCP_BASE_URL` 必须包含真实公开端口。管理员还需配置服务账户对证书的读取权限、证书续期和服务重启，不能直接复用仅 root 可读的私钥路径。
+默认使用 Caddy 终止 TLS。需要直接 TLS 时，服务支持 `--tls-cert`／`--tls-key`；`LARK_MCP_BASE_URL` 必须包含真实公开端口。管理员还需配置服务账户对证书的读取权限、证书续期和服务重启，不能直接复用仅 root 可读的私钥路径。
 
 ## 8. 静态 Token 模式
 
@@ -119,13 +119,13 @@ Claude Code 使用动态 localhost 回调端口；服务器已允许 `localhost`
 密钥管理脚本故意拒绝非交互运行。以下命令必须由用户本人在真实终端执行；Agent 不得执行、代输确认语或读取输出：
 
 ```bash
-sudo -u lark-doc /opt/mcp/lark-doc/deploy/python/.venv/bin/python \
-  /opt/mcp/lark-doc/scripts/manage_secret_key.py init /var/lib/lark-doc/auth.token
+sudo docker compose run --rm --entrypoint /app/.venv/bin/python mcp \
+  scripts/manage_secret_key.py init /var/lib/lark-doc/auth.token
 # 轮换：把 init 改为 rotate
 # 手动查看：把 init 改为 show
 ```
 
-在 `/etc/lark-doc.env` 中配置并重启 systemd 服务，单纯在终端 `export` 不会改变现有服务的环境：
+在 `/etc/lark-doc.env` 中配置，再用 `sudo docker compose up -d --force-recreate --wait` 使配置生效：
 
 ```dotenv
 LARK_MCP_AUTH_MODE=token
@@ -245,11 +245,9 @@ python3 ../scripts/prepare-python.py lark-doc --native
 
 ## 13. 名称迁移
 
-项目目录、Python 项目名、MCP 公告名、systemd 单元及账户、Nginx 模板和共享部署脚本统一使用 `lark-doc`，版本为 `0.19.0`；环境变量继续使用 `LARK_MCP_*`。此变更仅修改源码与部署模板，不会停止或迁移已运行的服务。
+项目目录、MCP 名称和 WorkBuddy 回调使用 `lark-doc`。环境变量继续使用 `LARK_MCP_*`。从早期 systemd 部署切换时按[统一迁移步骤](../DEPLOYMENT.md#42-lark-doc-飞书状态与旧部署迁移)保留授权状态，并在切换完成后验收。
 
-已有部署升级时，先停止旧单元并备份旧环境文件、服务账户 HOME（含 OAuth 状态和 CLI 凭据）及 `deploy/python/`；将配置和状态迁入新模板对应的 `/etc/lark-doc.env`、`/var/lib/lark-doc`，更新所有者后安装新单元。保留存储与签名密钥，避免丢失会话；不要清空状态后重新初始化。原有依赖版本沿用，移动过的虚拟环境入口脚本需按已有依赖记录重建。确认新服务及 OAuth 回调正常后，再移除旧单元。
-
-客户端连接器名称改为 `lark-doc`，WorkBuddy 的固定回调 URI 随之改变；若公开域名也更换，同步更新 GitHub OAuth App callback 与 `LARK_MCP_BASE_URL`。旧的服务名、账户及域名不会被代码自动删除或切换。
+从 `lark-markdown` 迁移时，客户端连接器名称及 WorkBuddy 固定回调 URI 随之改变。若公开域名也更换，同步更新 GitHub OAuth App 回调及 `LARK_MCP_BASE_URL`。
 
 ## 14. 行列、区域、查找替换与条件格式
 

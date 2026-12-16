@@ -14,7 +14,7 @@ Use search for discovery, fetch for known URLs, advanced search for required fil
 
 ## 3. Long runs and errors
 
-The local upstream timeout is 800 seconds and Nginx's read timeout is 900 seconds. If a tool returns a running status and run ID, resume using its current input schema. A transport timeout alone does not prove the upstream job stopped; inspect an existing run before starting another.
+The local upstream timeout is 800 seconds and the reverse proxy's read timeout is 900 seconds. If a tool returns a running status and run ID, resume using its current input schema. A transport timeout alone does not prove the upstream job stopped; inspect an existing run before starting another.
 
 - `server is at capacity`: nothing executed locally; retry after a short delay.
 - Empty `tools/list`: check the GitHub login allowlist and configured tool selection.

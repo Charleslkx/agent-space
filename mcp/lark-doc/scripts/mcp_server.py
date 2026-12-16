@@ -16,6 +16,7 @@ import re
 import secrets
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -3230,6 +3231,12 @@ def schedule_mcp_restart(
         raise ValueError(f"confirmation must exactly equal {RESTART_CONFIRMATION}")
     if not 5 <= delay_seconds <= 300:
         raise ValueError("delay_seconds must be between 5 and 300")
+    if os.environ.get("LARK_MCP_RUNTIME") == "compose":
+        # FastMCP shuts down gracefully on SIGTERM. Compose restarts the container.
+        timer = threading.Timer(delay_seconds, os.kill, args=(os.getpid(), signal.SIGTERM))
+        timer.daemon = True
+        timer.start()
+        return {"status": "scheduled", "service": "lark-doc", "delay_seconds": delay_seconds}
     if not RESTART_WORKER.is_file():
         raise RuntimeError(f"restart worker is missing: {RESTART_WORKER}")
     try:

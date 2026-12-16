@@ -7,7 +7,7 @@
 ```mermaid
 sequenceDiagram
     participant C as MCP 客户端
-    participant N as Nginx
+    participant N as Caddy
     participant M as Brave MCP
     participant G as GitHub OAuth
     participant R as Redis
@@ -25,7 +25,7 @@ sequenceDiagram
     M-->>C: 原始输出与 exit_code
 ```
 
-Nginx 代理所有路径。`/mcp`、`/.well-known/*`、`/auth/callback` 和 OAuth 的 DCR/CIMD 路径不能只代理部分 location。
+入口代理所有路径。`/mcp`、`/.well-known/*`、`/auth/callback` 和 OAuth 的 DCR/CIMD 路径不能只代理部分 location。
 
 ## 2. GitHub OAuth App
 
@@ -93,12 +93,12 @@ Claude、ChatGPT／Codex、Gemini、Antigravity、Grok、Cursor 等客户端的�
 | 现象 | 检查项 |
 |---|---|
 | `/mcp` 返回 401 | 正常的 OAuth 起点；确认 metadata URL 可访问 |
-| GitHub 回调 404 | OAuth App callback、`BRAVE_MCP_BASE_URL`、Nginx 全路径代理必须完全一致 |
+| GitHub 回调 404 | OAuth App callback、`BRAVE_MCP_BASE_URL`、入口全路径代理必须完全一致 |
 | 登录后被拒绝 | 检查 `BRAVE_MCP_GITHUB_USERS` 的 GitHub login，而非显示名或邮箱 |
 | 重启后要求重新登录 | 检查 Redis 健康、持久卷、JWT 密钥和存储密钥是否改变 |
 | bx 返回 3/4/5 | 分别检查 Brave API Key/套餐、限流和网络；MCP 会保留 bx 的 stderr |
 | 容器反复重启且日志第一条是 `missing required environment variable` 或 `bx is not installed` | 启动前置检查失败。补齐 env 文件或镜像里的 bx，不要靠健康检查发现——它只探测端口 |
 | `server is at capacity` | 并发子进程已满（`BRAVE_MCP_MAX_CONCURRENCY`，默认 16）。**本次没有执行任何请求**，直接重试即可 |
-| 首次连接时 `/register` 返回 429 | nginx 对 DCR 注册端点限流（每 IP 10 次/分，可突发 6 次）。正常客户端每次安装只注册一次；等一分钟重试。多人同时从同一出口 IP 首次接入才可能撞上，需要时调大 `deploy/*.nginx.conf` 里的 `rate` |
+| 首次连接时 `/register` 返回 429 | 使用 Nginx 备选入口时，DCR 注册端点限流（每 IP 10 次/分，可突发 6 次）。正常客户端每次安装只注册一次；等一分钟重试。多人同时从同一出口 IP 首次接入才可能撞上，需要时调大 `deploy/*.nginx.conf` 里的 `rate` |
 | `args[0] must be ...` / 命令被拒 | 标志不能放在子命令前面；`context`/`answers`/`places`/`suggest`/`spellcheck` 不在当前服务白名单内 |
-| 502 | `docker compose ps`、`docker compose logs mcp`、Nginx error log 和宿主机 8766 监听状态 |
+| 502 | `docker compose ps`、`docker compose logs mcp`、入口代理日志 和宿主机 8766 监听状态 |

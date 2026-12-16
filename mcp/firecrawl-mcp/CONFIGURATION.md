@@ -7,7 +7,7 @@
 ```mermaid
 sequenceDiagram
     participant C as MCP 客户端
-    participant N as Nginx
+    participant N as Caddy
     participant M as Firecrawl MCP
     participant G as GitHub OAuth
     participant R as Redis
@@ -25,7 +25,7 @@ sequenceDiagram
     M-->>C: 原始输出 + exit_code（超限时截断，不丢弃）
 ```
 
-Nginx 代理所有路径。`/mcp`、`/.well-known/*`、`/auth/callback` 和 OAuth 的 DCR/CIMD 路径不能只代理部分 location。
+入口代理所有路径。`/mcp`、`/.well-known/*`、`/auth/callback` 和 OAuth 的 DCR/CIMD 路径不能只代理部分 location。
 
 ## 2. GitHub OAuth App
 
@@ -37,7 +37,7 @@ Nginx 代理所有路径。`/mcp`、`/.well-known/*`、`/auth/callback` 和 OAut
 
 | 变量 | 用途 | 生成或来源 | 改动后果 |
 |---|---|---|---|
-| `FIRECRAWL_MCP_BASE_URL` | 公开 HTTPS origin | 部署前替换为实际域名，如 `https://{your-domain}` | 改了要同步 nginx/OAuth App |
+| `FIRECRAWL_MCP_BASE_URL` | 公开 HTTPS origin | 部署前替换为实际域名，如 `https://{your-domain}` | 改了要同步 入口代理和 OAuth App |
 | `FIRECRAWL_MCP_GITHUB_CLIENT_ID` / `_SECRET` | GitHub OAuth App | GitHub 开发者设置 | 换 App 后所有会话失效 |
 | `FIRECRAWL_MCP_GITHUB_USERS` | 允许访问的 GitHub login，逗号分隔，不区分大小写 | 自定 | 重建容器后生效 |
 | `FIRECRAWL_MCP_JWT_SIGNING_KEY` | MCP OAuth JWT 签名密钥 | `openssl rand -hex 32` | 轮换后**所有会话失效**，需重新授权 |
@@ -137,17 +137,17 @@ Claude、ChatGPT／Codex、Gemini、Antigravity、Grok、Cursor 等客户端的�
 | 现象 | 检查项 |
 |---|---|
 | `/mcp` 返回 401 | 正常的 OAuth 起点；确认 metadata URL 可访问 |
-| GitHub 回调 404 | OAuth App callback、`FIRECRAWL_MCP_BASE_URL`、Nginx 全路径代理必须完全一致 |
+| GitHub 回调 404 | OAuth App callback、`FIRECRAWL_MCP_BASE_URL`、入口全路径代理必须完全一致 |
 | 登录后被拒绝 | 检查 `FIRECRAWL_MCP_GITHUB_USERS` 的 GitHub login，而非显示名或邮箱 |
 | 重启后要求重新登录 | 检查 Redis 健康、持久卷、`FIRECRAWL_MCP_JWT_SIGNING_KEY`/`FIRECRAWL_MCP_STORAGE_KEY` 是否改变 |
 | `missing required environment variable: FIRECRAWL_API_KEY` | 容器**启动**时就会报这条并退出（不再是每次调用才报）。用 `scripts/apikey.sh show` 确认 key 是否被删除或 env 文件没挂对；`restart: unless-stopped` 会让它反复重启，`docker compose logs mcp` 看第一条 |
 | `server is at capacity` | 并发子进程已满（`FIRECRAWL_MCP_MAX_CONCURRENCY`，默认 8）。**本次没有执行任何请求**，客户端直接重试即可；持续出现说明调用方并发过高或单次 crawl 过慢 |
-| 首次连接时 `/register` 返回 429 | nginx 对 DCR 注册端点限流（每 IP 10 次/分，可突发 6 次）。正常客户端每次安装只注册一次；等一分钟重试。多人同时从同一出口 IP 首次接入才可能撞上，需要时调大 `deploy/*.nginx.conf` 里的 `rate` |
+| 首次连接时 `/register` 返回 429 | 使用 Nginx 备选入口时，DCR 注册端点限流（每 IP 10 次/分，可突发 6 次）。正常客户端每次安装只注册一次；等一分钟重试。多人同时从同一出口 IP 首次接入才可能撞上，需要时调大 `deploy/*.nginx.conf` 里的 `rate` |
 | `nginx: [emerg] limit_req_zone "..." is already bound` | 同机多个 MCP 的站点配置用了相同的 zone 名。每个服务必须用自己的 `map` 变量名和 zone 名（各服务正式模板中的独立 zone），否则整台机器上所有站点一起起不来 |
 | stderr 出现 401/403 或 "unauthorized" | 服务端 Key 无效或权限不足，`scripts/apikey.sh verify` 排查 |
 | stderr 出现 402 或 "credit" | 账号额度用尽，去 Firecrawl 控制台充值/等待重置 |
 | stderr 出现 429 或 "rate limit" | 触发限流，客户端退避重试 |
-| 502 | `docker compose ps`、`docker compose logs mcp`、Nginx error log 和宿主机 8767 监听状态 |
+| 502 | `docker compose ps`、`docker compose logs mcp`、入口代理日志 和宿主机 8767 监听状态 |
 
 ## 11. 同机共存
 

@@ -3,6 +3,12 @@
 set -euo pipefail
 cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+service=${LARK_CLI_SERVICE:-lark-cli-mcp}
+case "$service" in
+  lark-cli-mcp) ;;
+  lark-doc) cd ../lark-doc ;;
+  *) fail 'unknown Lark CLI service' ;;
+esac
 bash ../scripts/check-python.sh --setup >&2
 command -v docker >/dev/null || fail 'Docker is required'
 docker info >/dev/null 2>&1 || fail 'cannot access Docker; run with sudo'
@@ -23,7 +29,7 @@ for asset in "lark-cli-${target}-linux-amd64.tar.gz" "lark-cli-${target}-linux-a
 done
 old_image=$(docker inspect -f '{{.Image}}' "$container")
 image_ref=$(docker inspect -f '{{.Config.Image}}' "$container")
-backup_tag="lark-cli-mcp-rollback:upgrade-$$"
+backup_tag="$service-rollback:upgrade-$$"
 docker image tag "$old_image" "$backup_tag"
 # The running version is the authoritative rollback baseline, including legacy installs.
 bash scripts/prepare-cli.sh --use "$current" >/dev/null
@@ -35,7 +41,7 @@ rollback() {
 }
 trap rollback ERR
 bash scripts/prepare-cli.sh --use "$target" >/dev/null
-python3 ../scripts/prepare-python.py lark-cli-mcp
+python3 ../scripts/prepare-python.py "$service"
 docker compose build mcp
 docker compose up -d --no-build --force-recreate --wait --wait-timeout 180 mcp
 output=$(docker compose exec -T mcp lark-cli --version)

@@ -2,7 +2,7 @@
 
 版本策略按执行时点生效：未来首次配置时实时查询官方当时的最新稳定版，不以本文编写日期或仓库开发锁文件中的版本作为安装默认值。已有安装保留当前版本，明确升级时才重新查询。
 
-本文件是六个服务的统一部署入口；从任意服务的 README 或配置文档进入后，按本文件顺序执行。配置文档保留各服务的环境变量、工具边界和认证细节。默认架构采用独立域名、Nginx、Let's Encrypt、GitHub OAuth；五个服务采用 Docker Compose，Lark Doc 采用 systemd。部署工作目录固定为 `/opt/mcp/<服务名>`。所有示例域名、凭据和用户标识均为占位值；真实配置只在目标服务器的私有环境文件中填写，不回写源码或部署记录。
+本文件是六个服务的统一部署入口；从任意服务的 README 或配置文档进入后，按本文件顺序执行。配置文档保留各服务的环境变量、工具边界和认证细节。默认架构采用独立域名、Caddy 自动 HTTPS、GitHub OAuth；六个服务均采用 Docker Compose。部署工作目录固定为 `/opt/mcp/<服务名>`。所有示例域名、凭据和用户标识均为占位值；真实配置只在目标服务器的私有环境文件中填写，不回写源码或部署记录。
 
 ## 1. 支持范围与部署输入
 
@@ -13,12 +13,12 @@
 | `exa-mcp` | `exa.example.com` | 8769 | `EXA_MCP` | `exa_register` | Compose |
 | `lark-cli-mcp` | `lark.example.com` | 8768 | `LARK_CLI_MCP` | `lark_cli_register` | Compose |
 | `colab-cli-mcp` | `colab.example.com` | 8770 | `COLAB_MCP` | `colab_register` | Compose |
-| `lark-doc` | `lark-doc.example.com` | 8765 | `LARK_MCP` | `lark_doc_register` | systemd |
+| `lark-doc` | `lark-doc.example.com` | 8765 | `LARK_MCP` | `lark_doc_register` | Compose |
 
 - 系统：Ubuntu 22.04、24.04、26.04、26.10，Debian 12、13；systemd；amd64 或 arm64。每个实例至少预留 1 GiB 内存、2 GiB 磁盘，多个实例需累加并预留构建空间。
 - 必填输入：服务名、小写公开域名、独立 GitHub OAuth App 的 Client ID／Secret、允许访问的 GitHub login，以及 Brave／Firecrawl／Exa 对应的 API Key。飞书服务还需要交互式完成应用绑定和用户授权。Colab 需要在目标服务器准备专用 Google 用户的 ADC 文件。
 - DNS：域名的全部 A／AAAA 记录指向当前服务器；没有 IPv6 服务时删除 AAAA。开放入站 TCP 80、443，保留管理员 SSH 入口；不开放 8765–8770 和 Redis。出站需访问软件源、GitHub、容器仓库及上游 API。
-- 同机服务共用 Nginx；已有 Caddy／Apache 占用 80／443 时，先选择并配置唯一入口。本手册的 Nginx 安装流程不能直接用于该场景。已有 Lark Caddy 辅助脚本属于独立部署方式。
+- 同机服务共用一个公网入口。默认使用 Caddy。已有 Nginx 的主机可用 `MCP_PROXY=nginx` 沿用现有入口，或先迁移现有站点再切换。
 - Agent 缺少以上输入时报告缺项；已有实例先检查环境文件和运行状态，禁止用示例覆盖实际配置。GitHub、飞书和 Google 浏览器授权由用户完成。
 
 ## 2. 准备代码与宿主机
@@ -26,6 +26,8 @@
 以下命令每块逐条执行，任意一步失败即停止并修复；不要把失败后的后续命令继续粘贴执行。
 
 使用第 9.1 节生成的已审核分发包。先在目标服务器验证随包提供的 SHA-256 校验文件。首次安装时将整个 `mcp/` 解到 `/opt`，部署路径为 `/opt/mcp/`。已有实例先解到临时目录，再按第 7 节备份并同步代码。保留 `/etc`、`/var/lib`、Compose 持久卷以及本机的 `deploy/*.version`、`deploy/python/` 和 `python/`。部署示例在同一 Bash 会话中执行。
+
+服务器已有公网入口或入口状态未知时，先按[第 2.2 节](#22-发现已有-caddy)确认当前配置，再决定执行 `check` 或 `install`。
 
 ```bash
 # 用表中当前要部署的服务和实际域名替换这两个值。
@@ -38,9 +40,9 @@ sudo env DOMAIN="$DOMAIN" bash scripts/ubuntu.sh install
 sudo env DOMAIN="$DOMAIN" bash scripts/ubuntu.sh check
 ```
 
-`ubuntu.sh` 是兼容入口，Ubuntu／Debian 共用 `../scripts/linux.sh`；Lark 也接受旧的 `BASE_DOMAIN` 输入，统一流程使用完整 `DOMAIN`。五个 Compose 服务的安装器使用 Docker 官方 apt 源，验证 Compose 插件和 daemon，不自动移除已有容器运行时。已具备依赖的服务器只运行 `check`；它会报告已占用的应用端口，管理员需确认是否属于当前实例。安装模式拒绝占用的应用端口。
+`ubuntu.sh` 是兼容入口，Ubuntu／Debian 共用 `../scripts/linux.sh`；Lark 也接受旧的 `BASE_DOMAIN` 输入，统一流程使用完整 `DOMAIN`。六个服务的安装器使用 Docker 官方 apt 源，验证 Compose 插件和 daemon，不自动移除已有容器运行时。已具备依赖的服务器只运行 `check`；它会报告已占用的应用端口，管理员需确认是否属于当前实例。安装模式拒绝占用的应用端口。
 
-DNS 预检只验证有解析结果，公网可达性必须从服务器外验证。`install` 首次会安装并启动所需的 Docker／Nginx；其他站点配置保持各自管理。
+DNS 预检只验证有解析结果，公网可达性必须从服务器外验证。`install` 会安装并启动所需的 Docker 和所选代理。已有实例使用 `check`。两个命令默认选择 Caddy，使用 Nginx 时都在 `sudo env` 中加 `MCP_PROXY=nginx`。
 
 ### 2.1. Python 与非默认工具预检
 
@@ -55,6 +57,19 @@ sudo bash ../scripts/check-python.sh --setup
 MCP 应用使用兼容的 Python 3.12；`prepare-python.py` 在隔离工具环境安装 uv、检查其退出状态，并记录实际版本，无需预先安装全局 uv。已有依赖记录直接复用；需要修复原生虚拟环境时，先通过同一预检，再安装记录中的 uv 版本。失败时不写入或替换应用依赖记录。首次配置按执行时点选择官方最新稳定工具／应用依赖，调试不触发升级。
 
 确需自行运行 `uv`／`uvx` 命令时，先执行 `bash ../scripts/check-python.sh --uv`，再按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/)补齐缺项，并检查该执行账户的 PATH；已有 uv 不因环境预检被升级。缺失 Docker、CLI 或 SDK 的检查见各步骤，Python 预检不替代这些检查。
+
+### 2.2. 发现已有 Caddy
+
+在目标 Linux 主机查看 TCP 80/443 的监听进程，以及 systemd 中 Caddy 的状态和实际启动配置：
+
+```bash
+sudo ss -ltnp '( sport = :80 or sport = :443 )'
+systemctl show caddy -p LoadState -p ActiveState -p ExecStart -p ExecReload
+```
+
+- **系统服务 Caddy**：核对 `ExecStart` 和 `ExecReload` 是否都指向 `/etc/caddy/Caddyfile`。用 `caddy version` 确认版本，并检查 Caddyfile 及其 `import` 引入的站点是否已配置当前 `DOMAIN`。符合第 5.1 节的要求时，先运行 `ubuntu.sh check`，再在已有 Caddy 上发布站点。
+- **容器或自定义 Caddy**：若监听者为 Docker，可用 `sudo docker ps` 确认入口容器，再检查其配置挂载和站点定义。通过该实例原有的配置及重载流程接入 MCP。第 5.1 节的 `render` 可预览配置，容器内使用前须确认上游地址可从容器访问。
+- **Nginx 或其他入口**：已有 Nginx 可按第 5.2 节复用。若准备切换到 Caddy，先确认现有站点和 80/443 的迁移安排。
 
 ## 3. 配置认证与环境文件
 
@@ -85,7 +100,7 @@ openssl rand -hex 32                 # REDIS_PASSWORD
 Lark Doc 只使用 JWT 项，其余五个服务还需 `STORAGE_KEY`、`REDIS_PASSWORD`，并建立独立 Redis 环境文件：
 
 ```bash
-# 仅五个 Compose 服务执行。
+# 仅使用 Redis 的五个服务执行。
 sudo test -e "/etc/$SERVICE.redis.env" || sudo install -o root -g root -m 600 .redis.env.example "/etc/$SERVICE.redis.env"
 sudoedit "/etc/$SERVICE.redis.env"
 ```
@@ -96,18 +111,18 @@ Colab 的 ADC 文件必须在 Compose 启动前准备。授权与文件权限见
 
 ## 4. 启动服务
 
-### 4.1. 五个 Compose 服务
+### 4.1. 六个 Compose 服务
 
 ```bash
 sudo docker compose config --quiet
 sudo python3 ../scripts/prepare-python.py "$SERVICE"
-case "$SERVICE" in brave-search-mcp|firecrawl-mcp|lark-cli-mcp) sudo bash scripts/prepare-cli.sh ;; esac
+case "$SERVICE" in brave-search-mcp|firecrawl-mcp|lark-cli-mcp|lark-doc) sudo bash scripts/prepare-cli.sh ;; esac
 sudo docker compose build --pull
 sudo docker compose up -d --wait --wait-timeout 180
 sudo docker compose ps -a
 ```
 
-`redis-init`／`state-init` 正常应以退出码 0 结束，MCP 和 Redis 应为 healthy。应用端口仅绑定回环地址，Redis 无宿主机端口；健康检查只代表监听可用，业务验收见第 6 节。Compose 命令统一以 sudo 运行，以读取 root 所有的 0600 环境文件；不运行会把密钥展开到终端的 `docker compose config`。
+`redis-init`／`state-init` 正常应以退出码 0 结束，MCP 应为 healthy，使用 Redis 的部署中 Redis 也应为 healthy。应用端口仅绑定回环地址，Redis 无宿主机端口；健康检查只代表监听可用，业务验收见第 6 节。Compose 命令统一以 sudo 运行，以读取 root 所有的 0600 环境文件；不运行会把密钥展开到终端的 `docker compose config`。
 
 `lark-cli-mcp` 接着在容器的持久卷内配置共享身份：
 
@@ -123,49 +138,57 @@ sudo docker compose exec mcp lark-cli auth status --json --verify
 
 Colab 启动后按配置文档检查 ADC 权限和 `colab usage`。Colab CLI 通过 `deploy/python/uv.lock` 与 Python 依赖一起解析、冻结和升级。
 
-### 4.2. Lark Doc systemd 服务
+### 4.2. Lark Doc 飞书状态与旧部署迁移
 
-该服务需要固定路径的 Python 环境与 `/usr/local/bin/lark-cli`，不使用部署用户的个人 PATH。使用锁文件安装 Python 依赖，首次安装 CLI 时取官方最新稳定 release 并校验摘要；已安装时使用现有二进制：
+Lark Doc 将飞书凭据和 FastMCP OAuth 状态保存在 `lark-state`，将媒体等临时工作文件保存在 `lark-work`。新部署走第 4.1 节，可在服务连接后通过 `begin_lark_app_setup` / `complete_lark_app_setup` 和用户授权工具初始化。管理员可执行 `sudo docker compose exec mcp lark-cli auth status --json --verify` 检查容器所用身份。
+
+从旧 systemd 部署迁移时，保留 `/etc/lark-doc.env`、`/var/lib/lark-doc`、CLI 版本、Python 记录和旧服务单元的备份。保留原域名、GitHub OAuth App 和签名密钥。先用 `ubuntu.sh check` 核对宿主机及入口。配置静态 Token 文件时，将其放入待迁移的状态目录，并使用容器内的对应路径。
+
+在停止旧服务前，记录当前宿主机 CLI 版本，用实测版本替换下方占位值。复用已有 `deploy/python/`；若旧实例缺少记录，先用 `prepare-python.py lark-doc --native` 从可运行的原生虚拟环境补齐。构建期间旧服务可继续使用：
 
 ```bash
-set -euo pipefail
-sudo apt-get install -y python3-venv
-id lark-doc >/dev/null 2>&1 || sudo useradd --system --user-group --home-dir /var/lib/lark-doc --shell /usr/sbin/nologin lark-doc
-sudo install -d -o lark-doc -g lark-doc -m 700 /var/lib/lark-doc
-sudo python3 ../scripts/prepare-python.py lark-doc --native
-sudo install -d -o lark-doc -g lark-doc -m 700 .lark_publish
-
-if [ ! -x /usr/local/bin/lark-cli ]; then
-  CLI_VERSION=$(curl -fsSL https://api.github.com/repos/larksuite/cli/releases/latest | python3 -c 'import json,re,sys; d=json.load(sys.stdin); assert not d.get("draft") and not d.get("prerelease"); v=d["tag_name"].removeprefix("v"); assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+",v); print(v)')
-  CLI_ARCH=$(dpkg --print-architecture)
-  CLI_TMP=$(mktemp -d)
-  CLI_ASSET="lark-cli-$CLI_VERSION-linux-$CLI_ARCH.tar.gz"
-  CLI_RELEASE="https://github.com/larksuite/cli/releases/download/v$CLI_VERSION"
-  curl -fsSL "$CLI_RELEASE/$CLI_ASSET" -o "$CLI_TMP/$CLI_ASSET"
-  curl -fsSL "$CLI_RELEASE/checksums.txt" -o "$CLI_TMP/checksums.txt"
-  (cd "$CLI_TMP" && awk -v f="$CLI_ASSET" '$2 == f {print}' checksums.txt > selected.sha256 && test -s selected.sha256 && sha256sum -c selected.sha256)
-  # 仅摘要验证成功后继续。
-  tar -xzf "$CLI_TMP/$CLI_ASSET" -C "$CLI_TMP" lark-cli
-  sudo install -m 755 "$CLI_TMP/lark-cli" /usr/local/bin/lark-cli
-  rm -rf "$CLI_TMP"
-fi
 /usr/local/bin/lark-cli --version
-sudo -u lark-doc deploy/python/.venv/bin/python -B -c 'import tempfile; d = tempfile.TemporaryDirectory(dir=".lark_publish"); d.cleanup()'
-sudo install -m 644 deploy/lark-doc-mcp.service /etc/systemd/system/lark-doc-mcp.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now lark-doc-mcp.service
-sudo systemctl is-active lark-doc-mcp.service
+# 用上一条命令显示的版本替换示例值。
+INSTALLED_CLI_VERSION=1.2.3
+sudo bash scripts/prepare-cli.sh --use "$INSTALLED_CLI_VERSION"
+sudo docker compose config --quiet
+sudo docker compose build mcp
 ```
 
-所有 CLI／SDK／MCP 应用依赖首次安装从官方来源解析最新稳定版；已安装后的调试、代码修改和重建沿用现有版本，只有明确升级才重新解析。Python、Redis、BusyBox 保留本文兼容范围，不随应用升级追新。三种 CLI 的 `scripts/prepare-cli.sh` 首次写入本机 `deploy/*-cli.version`，后续读取它；旧实例没有记录时从现有容器读取版本，无法读取便停止，不擅自升级。该记录不随源码分发，更新和备份时须保留。服务代码、虚拟环境由 root 管理，只有 `.lark_publish` 与 `/var/lib/lark-doc` 供服务账户写入。systemd 的重启频率限制放在 `[Unit]`，`[Install]` 提供开机启用。
-
-应用绑定和用户授权可在第 6 节连接后通过工具分步完成；先征得用户创建应用的同意，调用 `begin_lark_app_setup`，用户完成浏览器操作后调用 `complete_lark_app_setup`，再发起和完成用户授权。已有飞书应用复用方式见 `lark-doc/CONFIG.md`。在终端执行 CLI 时必须使用相同账户和状态路径：
+初次切换时，停止旧服务，再将原状态复制到新的空持久卷。以容器服务用户解包可使令牌等文件归该用户所有。复制源目录保留供回滚：
 
 ```bash
-sudo -u lark-doc env HOME=/var/lib/lark-doc XDG_CONFIG_HOME=/var/lib/lark-doc/config XDG_DATA_HOME=/var/lib/lark-doc/data /usr/local/bin/lark-cli auth status --json --verify
+sudo systemctl stop lark-doc-mcp.service
+sudo docker compose run --rm --no-deps -T state-init
+set -o pipefail
+sudo tar -C /var/lib/lark-doc -cf - . |
+  sudo docker compose run --rm --no-deps -T --entrypoint tar mcp \
+    --extract --no-same-owner --file - --directory /var/lib/lark-doc
+sudo docker compose up -d --no-build --wait --wait-timeout 180
 ```
+
+确认容器内飞书授权、OAuth 会话和第 6 节业务验收正常后，禁用旧 unit。若切换失败，停止 Compose 的 `mcp` 后启动旧 unit。原目录和 Compose 卷各自保留。
+
+四个工具型 CLI 服务用 `scripts/prepare-cli.sh` 记录二进制版本。首次部署解析官方稳定版，重建复用版本记录。Colab CLI 版本由 Python 锁文件管理。
 
 ## 5. 发布 HTTPS 端点
+
+### 5.1. Caddy（默认）
+
+使用 Caddy 2.10 或以上版本。全新主机默认用官方 Caddy 构建镜像和 xcaddy，编译 `klzgrad/forwardproxy@naive` 后，将二进制接入官方 Caddy apt 包的 systemd 单元。只需普通 Caddy 时，在第 2 节的安装命令中显式设置 `MCP_CADDY_VARIANT=standard`。已有 Caddy 继续沿用当前二进制与配置。可运行 `caddy list-modules` 确认 `http.handlers.forward_proxy`，再用 `caddy build-info` 核对是否来自 NaiveProxy 分支。MCP 站点只配置反向代理，已有 NaiveProxy 站点按其原配置运行。已部署 Caddy 时，先按[第 2.2 节](#22-发现已有-caddy)确认实际配置。Caddy 自动签发和续期证书，并把 HTTP 重定向到 HTTPS。
+
+```bash
+env DOMAIN="$DOMAIN" bash ../scripts/caddy.sh "$SERVICE" render
+sudo env DOMAIN="$DOMAIN" bash ../scripts/caddy.sh "$SERVICE" install
+```
+
+脚本在 `/etc/caddy/mcp-sites/` 管理独立站点文件，通过主 Caddyfile 导入，校验通过后重载。校验或重载失败时恢复原配置。已经在其他 Caddyfile 片段配置过同一域名时，先预览并用新配置替换原站点块，避免重复定义。
+
+站点代理全部路径，包括 MCP 流式响应、OAuth 发现端点与回调，以及 Lark Doc 的 `/media/upload/`。各服务沿用原请求体上限和上游超时，Lark Doc 为 32 MiB，Exa 超时为 900 秒。Caddy 站点模板没有按 IP 的 OAuth `/register` 限流。需要该限流时，可在上游网关配置规则，或使用第 5.2 节的 Nginx。
+
+### 5.2. Nginx（备选）
+
+按第 2 节先以 `MCP_PROXY=nginx` 完成宿主机检查或安装。
 
 初次部署先装 HTTP bootstrap，用 webroot 签证，再装正式 TLS 配置。模板渲染脚本会替换域名，保留 Nginx 的 `$host` 等变量；配置检查或 reload 失败时恢复旧文件。已存在站点时拒绝重新安装 bootstrap，避免把线上 TLS 降级。
 
@@ -236,16 +259,16 @@ GUI 客户端添加远程 URL 并完成 OAuth；具体回调兼容范围见各�
 
 同一份兼容层还处理 FastMCP 4 的两处行为：以 `client_secret_post`／`client_secret_basic` 注册的客户端会拿到并被校验 `client_secret`（Gemini 网页版需要），授权服务器元数据同时列出这两种方式以及 `none`、`private_key_jwt`。`mcp/tests/test_oauth_clients.py` 覆盖白名单一致性和上表各客户端的注册；新增客户端时先把它的完整回调集合加入该测试和全部服务的白名单。
 
-在 Gemini 网页版添加自定义 MCP，填入 `https://实际域名/mcp`，在授权页完成 GitHub 登录。[Google OAuth 2.1 接入指南](https://developers.google.com/connected-apps/mcp/oauth)。注册仍被拒绝时，先确认运行中的镜像或 systemd 进程已加载新代码；服务关闭了访问日志，需要定位时在反向代理临时记录 `/register` 的状态码，排查后关闭并删除日志。验收需确认发起授权后能打开同意页，最终完成 GitHub 登录并执行一次第 6 节的最小业务调用。
+在 Gemini 网页版添加自定义 MCP，填入 `https://实际域名/mcp`，在授权页完成 GitHub 登录。[Google OAuth 2.1 接入指南](https://developers.google.com/connected-apps/mcp/oauth)。注册仍被拒绝时，先确认运行中的容器已加载新代码；服务关闭了访问日志，需要定位时在反向代理临时记录 `/register` 的状态码，排查后关闭并删除日志。验收需确认发起授权后能打开同意页，最终完成 GitHub 登录并执行一次第 6 节的最小业务调用。
 
 ## 7. 运维、备份与回滚
 
-| 操作 | Compose | Lark Doc |
-|---|---|---|
-| 查看状态 | `sudo docker compose ps -a` | `sudo systemctl status lark-doc-mcp` |
-| 最近日志 | `sudo docker compose logs --tail 100 mcp` | `sudo journalctl -u lark-doc-mcp -n 100 --no-pager` |
-| 配置生效 | `sudo docker compose up -d --force-recreate --wait` | `sudo systemctl restart lark-doc-mcp` |
-| 停止 | `sudo docker compose stop` | `sudo systemctl stop lark-doc-mcp` |
+| 操作 | 命令 |
+|---|---|
+| 查看状态 | `sudo docker compose ps -a` |
+| 最近日志 | `sudo docker compose logs --tail 100 mcp` |
+| 配置生效 | `sudo docker compose up -d --force-recreate --wait` |
+| 停止 | `sudo docker compose stop` |
 
 Compose 升级前在服务目录保存旧镜像：
 
@@ -254,7 +277,7 @@ ROLLBACK_IMAGE="$SERVICE:rollback"
 sudo docker image tag "$(sudo docker compose images -q mcp)" "$ROLLBACK_IMAGE"
 ```
 
-记录代码 commit 和当前镜像 ID，停止服务后备份两个 `/etc` 环境文件和 Compose 命名卷；三种 CLI 服务还备份对应的 `deploy/*-cli.version`；所有 MCP 备份 `deploy/python/`；Colab 还需随卷备份只读挂载的 ADC 文件；Lark Doc 备份 `/etc/lark-doc.env`、`/var/lib/lark-doc`。代码、锁文件、CLI 版本与备份一起记录；存储密钥必须与 Redis 数据配套恢复。备份加密存储，复制命名卷时保持 UID／GID，恢复到同一 Compose 项目路径。升级或停止均不执行 `down -v`。
+记录代码 commit 和当前镜像 ID，停止服务后备份服务的 `/etc` 环境文件（使用 Redis 时包括 Redis 环境文件）和 Compose 状态卷；四个工具型 CLI 服务还备份对应的 `deploy/*-cli.version`；所有 MCP 备份 `deploy/python/`；Colab 还需随卷备份只读挂载的 ADC 文件；Lark Doc 备份 `lark-state`，其中包含飞书授权和 OAuth 状态。代码、锁文件、CLI 版本与备份一起记录；存储密钥必须与 Redis 数据配套恢复。备份加密存储，复制命名卷时保持 UID／GID，恢复到同一 Compose 项目路径。升级或停止均不执行 `down -v`。
 
 Compose 升级：更新代码后在服务目录运行测试和 `config --quiet`。只有 MCP 代码变化且依赖服务健康时，可以仅构建并更新 `mcp`，沿用镜像缓存和本机版本记录。涉及 Compose 拓扑、依赖服务或存储格式变更时，按第 4 节启动完整项目并验证相关服务。
 
@@ -273,23 +296,19 @@ sudo docker compose -f compose.yaml -f /tmp/mcp-rollback.yaml up -d --no-build -
 
 后续操作继续传同一 override，直到再次部署新版本；保存的 rollback tag 在下一次覆盖前已完成本轮验收。
 
-Lark Doc 升级：停止服务、记录旧 CLI 和虚拟环境，更新代码后使用现有 `deploy/python/.venv` 运行 `deploy/python/.venv/bin/python -B -m unittest discover -s tests` 并启动服务，不重新解析依赖。服务代码只能导入锁文件中实际存在的包（例如 FastMCP 4.2.6 起 HTTP 客户端为 `httpx2`，不再提供 `httpx`）；新增直接导入时先在现有虚拟环境中确认可导入。测试后重启，等待本机 `http://127.0.0.1:8765/.well-known/oauth-authorization-server` 返回 200，再进行第 6 节验收。为 Python 导入及启动预留最多 60 秒，超时后查服务日志并按失败处理。回滚时恢复旧代码／锁文件及 CLI，再同步旧依赖和重启。OAuth 数据存储位置跟随 FastMCP 的默认实现，`/var/lib/lark-doc` 整体备份；恢复后仍需验证客户端会话。
-
 ### 7.1. 应用依赖版本规则
 
-`prepare-python.py` 首次解析官方 PyPI 的最新稳定应用依赖并运行单元测试，成功后保存 `deploy/python/`（项目依赖、锁文件、uv 版本和安装元数据）；Docker／systemd 后续复用该记录。已有实例没有记录时，脚本从运行中的容器或原生 `.venv` 读取已安装包版本并按原版本建立记录，无法读取便停止。不要删除记录后以“首次安装”方式进行调试。
+`prepare-python.py` 首次解析官方 PyPI 的最新稳定应用依赖并运行单元测试，成功后保存 `deploy/python/`（项目依赖、锁文件、uv 版本和安装元数据）；Compose 后续复用该记录。已有实例没有记录时，脚本从运行中的容器读取已安装包版本并按原版本建立记录，无法读取便停止。不要删除记录后以“首次安装”方式进行调试。
 
-显式升级应用依赖时，先保留原镜像／原生环境和记录；原生服务先停止。然后执行：
+显式升级应用依赖时，先保留原镜像和记录，然后执行：
 
 ```bash
 sudo python3 ../scripts/prepare-python.py "$SERVICE" --upgrade
-# lark-doc 使用：
-# sudo python3 ../scripts/prepare-python.py lark-doc --native --upgrade
 ```
 
-新依赖先在候选环境测试，通过后才切换记录，旧记录保留在 `deploy/python.backup-*`。Compose 随后重新 build／up；原生服务重新启动。回滚恢复原镜像和对应依赖记录；原生记录须恢复到原路径以保持虚拟环境入口有效。CLI 升级使用各服务 `scripts/update-cli.sh`，不会顺带升级 Python 应用依赖。
+新依赖先在候选环境测试，通过后才切换记录，旧记录保留在 `deploy/python.backup-*`。Compose 随后重新 build／up。回滚恢复原镜像和对应依赖记录。CLI 升级使用各服务 `scripts/update-cli.sh`，不会顺带升级 Python 应用依赖。
 
-只升级单个依赖（例如 FastMCP）时，在候选目录复制 `deploy/python/` 的 `pyproject.toml` 和 `uv.lock`，用 `uv-version.txt` 记录的 uv 版本执行 `uv lock --upgrade-package <包名>`。由运行中实例采纳而来的记录在 `constraint-dependencies` 中固定了全部已安装版本：先删除目标包的约束，解析失败时只删除报错中阻塞的约束并重试，其余保持不变。随后 `uv sync --frozen` 候选环境，用它运行服务测试和 `mcp/tests/test_oauth_clients.py`，通过后备份原记录再替换锁文件与 `pyproject.toml`，Compose 重新 build／up，原生服务在原路径 `uv sync --frozen` 后重启。
+只升级单个依赖（例如 FastMCP）时，在候选目录复制 `deploy/python/` 的 `pyproject.toml` 和 `uv.lock`，用 `uv-version.txt` 记录的 uv 版本执行 `uv lock --upgrade-package <包名>`。由运行中实例采纳而来的记录在 `constraint-dependencies` 中固定了全部已安装版本：先删除目标包的约束，解析失败时只删除报错中阻塞的约束并重试，其余保持不变。随后 `uv sync --frozen` 候选环境，用它运行服务测试和 `mcp/tests/test_oauth_clients.py`，通过后备份原记录再替换锁文件与 `pyproject.toml`，Compose 重新 build／up。
 
 版本解析默认不接受预发布版；保持平台范围的前提下由解析器选择兼容的最新稳定依赖。首次解析后使用本机记录进行复现，不把部署记录提交回公开仓库。
 
@@ -302,16 +321,17 @@ sudo python3 ../scripts/prepare-python.py "$SERVICE" --upgrade
 | Compose 无权限读取 env | 使用 sudo，检查 root 所有和 0600 权限 |
 | Redis 不健康 | 两个文件的密码是否一致、卷权限、磁盘与日志 |
 | 证书申请失败 | 公网 A／AAAA、外部 80 可达、webroot 和站点域名 |
+| Caddy 检查失败 | `caddy validate` 输出、重复域名、Caddy 版本和站点导入路径 |
 | Nginx 检查失败 | 占位符、证书路径、重复 zone／server_name、`nginx -t` 输出 |
 | 502 或容器启动失败 | 服务日志、依赖、回环端口和必填配置 |
-| systemd 启动被限制 | 修复日志指出的问题后 `sudo systemctl reset-failed lark-doc-mcp` 并重启 |
+| Lark Doc 迁移端口被占用 | 检查旧 `lark-doc-mcp.service` 是否还在监听 8765 |
 | GitHub OAuth App 回调失败 | App callback、BASE_URL、公开域名、全路径反向代理是否一致 |
 | 客户端提示“重定向网址被拒绝”或要求手填客户端 ID／密钥 | `/register` 返回 400 `invalid_redirect_uri` 时，把错误中的地址连同该客户端的全部回调加入第 6.1 节白名单；确认运行中的镜像或进程已加载新代码 |
 | 飞书身份异常 | 是否用相同账户和 HOME／XDG，持久卷是否恢复，scope 是否授权 |
 
 ## 9. 上游依据与验证边界
 
-安装方法依据 [Docker Ubuntu 文档](https://docs.docker.com/engine/install/ubuntu/)和 [Docker Debian 文档](https://docs.docker.com/engine/install/debian/)，systemd 单元依据 [systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html)，Python 安装路径依据 [uv 环境变量](https://docs.astral.sh/uv/reference/environment/#uv_python_install_dir)，证书使用 [Certbot webroot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot)。部署 Python 依赖以本机 `deploy/python/uv.lock` 为准，源码 `uv.lock` 是维护时的开发参考；CLI 版本以本机 `deploy/*-cli.version` 为准，容器基础镜像仍使用版本标签；严格逐位复现需在实际构建后记录镜像 digest 并使用 digest 部署。
+安装方法依据 [Docker Ubuntu 文档](https://docs.docker.com/engine/install/ubuntu/)和 [Docker Debian 文档](https://docs.docker.com/engine/install/debian/)，Caddy 依据 [官方构建文档](https://caddyserver.com/docs/build)及 [NaiveProxy 服务端说明](https://github.com/klzgrad/naiveproxy#server-setup)，Python 安装路径依据 [uv 环境变量](https://docs.astral.sh/uv/reference/environment/#uv_python_install_dir)，证书使用 [Certbot webroot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot)。部署 Python 依赖以本机 `deploy/python/uv.lock` 为准，源码 `uv.lock` 是维护时的开发参考；CLI 版本以本机 `deploy/*-cli.version` 为准，容器基础镜像仍使用版本标签；严格逐位复现需在实际构建后记录镜像 digest 并使用 digest 部署。
 
 ### 9.1 生成并审核分发包
 
@@ -357,6 +377,6 @@ cd /opt/mcp
 MCP_SERVICE="$SERVICE" "$SERVICE/deploy/python/.venv/bin/python" -B -m unittest tests.test_oauth_clients
 ```
 
-第一条在没有服务依赖时跳过注册契约，只做白名单一致性检查。各项目的开发测试命令见各自 README。模板测试检查自定义域名、回环端口、Nginx 变量保留和同机限流区唯一性。
+第一条在没有服务依赖时跳过注册契约，只做白名单一致性检查。各项目的开发测试命令见各自 README。模板测试检查两个代理的自定义域名和回环端口、Caddy 请求体上限和上游超时，以及 Nginx 变量保留和限流区唯一性。
 
 本地语法、模板和单元测试不等同于生产部署验收。Ubuntu／Debian 的真实安装、证书签发、GitHub／飞书／Google 交互授权和外部客户端业务调用，以目标服务器第 6 节的记录为最终结果。

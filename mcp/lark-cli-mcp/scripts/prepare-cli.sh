@@ -5,6 +5,11 @@ cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 record=deploy/lark-cli.version
 mode=${1:-prepare}
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+case "${LARK_CLI_SERVICE:-lark-cli-mcp}" in
+  lark-cli-mcp) ;;
+  lark-doc) cd ../lark-doc ;;
+  *) fail 'unknown Lark CLI service' ;;
+esac
 bash ../scripts/check-python.sh --runtime >&2
 valid() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 latest() {

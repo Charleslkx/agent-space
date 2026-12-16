@@ -4,11 +4,11 @@
 
 ## 1. 架构与前提
 
-请求路径为：MCP 客户端 → Nginx/TLS → FastMCP → GitHub OAuth 白名单 → `lark-cli` → 飞书 OpenAPI。Redis 只保存加密的 MCP OAuth 状态；`lark-state` 卷保存共享飞书配置和用户 refresh token。
+请求路径为：MCP 客户端 → Caddy/TLS → FastMCP → GitHub OAuth 白名单 → `lark-cli` → 飞书 OpenAPI。Redis 只保存加密的 MCP OAuth 状态；`lark-state` 卷保存共享飞书配置和用户 refresh token。
 
 Ubuntu／Debian、完整目录复制、依赖安装与同机共存按 [统一部署运行手册](../DEPLOYMENT.md)执行。统一使用完整 `DOMAIN`；旧 `BASE_DOMAIN` 兼容入口仍可用。
 
-如果服务器已经运行 Caddy，可使用仓库中的 scripts/deploy-caddy.sh 辅助部署。该脚本是通用模板，运行时会要求管理员手动输入以下值：
+默认按统一部署手册发布 Caddy 站点。已有 Caddy 的服务器也可沿用旧的交互式脚本 `scripts/deploy-caddy.sh`。该脚本是通用模板，运行时会要求管理员手动输入以下值：
 
 - 公网 MCP 主机名，例如 lark.example.com；
 - GitHub OAuth App Client ID；
@@ -88,9 +88,9 @@ sudo docker compose exec mcp lark-cli auth status --json --verify
 
 重建容器不会删除 `lark-state`。删除该卷会清除飞书配置和用户登录态。
 
-## 6. Nginx 与 TLS
+## 6. Caddy 与 TLS
 
-执行 [统一部署运行手册第 5、6 节](../DEPLOYMENT.md)，脚本替换模板域名、检查 Nginx、签证后发布并验收。端口为 8768。
+执行 [统一部署运行手册第 5、6 节](../DEPLOYMENT.md)，脚本替换模板域名、校验 Caddy 配置、发布 HTTPS 并验收。端口为 8768。
 
 ## 7. 客户端连接
 
@@ -144,19 +144,19 @@ sudo scripts/update-cli.sh "$CLI_VERSION"
 
 | 现象 | 检查 |
 |---|---|
-| DNS 或证书失败 | `lark.example.com` 解析、Certbot 证书、Nginx `server_name` |
+| DNS 或证书失败 | `lark.example.com` 解析、Caddy 证书日志或备选 Nginx 的 Certbot 证书 |
 | `/mcp` 401 | 正常 OAuth 起点；检查 discovery 文档 |
-| OAuth callback 404 | GitHub callback、`BASE_URL`、Nginx 全路径代理必须一致 |
+| OAuth callback 404 | GitHub callback、`BASE_URL`、入口全路径代理必须一致 |
 | GitHub 登录后没有工具 | 检查白名单使用 login 且大小写无关 |
 | 重启后重新 OAuth | Redis 卷、JWT/Fernet 密钥是否变化 |
 | 飞书用户未登录 | `sudo docker compose exec mcp lark-cli auth status --json --verify`，或远程调用 `begin_lark_auth` 重新授权 |
 | 飞书 403/scope 错误 | 根据身份检查后台 bot scope 或用户授权，使用错误中的 `console_url` |
 | 退出码 10 | 高风险写操作等待用户确认；确认后原 argv 末尾追加 `--yes` |
-| 502 | `sudo docker compose ps`、`sudo docker compose logs mcp`、Nginx error log、宿主 8768 |
+| 502 | `sudo docker compose ps`、`sudo docker compose logs mcp`、入口代理日志、宿主 8768 |
 | 容器反复重启，日志第一条是 `lark-cli is not installed` 或 `must exist and be readable/writable` | 启动前置检查失败。补齐镜像里的 lark-cli，或检查 `lark-state` 卷的属主（`state-init` 应已 chown 到 10001） |
 | `server is at capacity` | 并发子进程已满（`LARK_CLI_MCP_MAX_CONCURRENCY`，默认 8）。**本次没有执行任何请求**，直接重试 |
 | 参数被拒且提示 `args[0]` / `args[1]` | 命令和子命令必须分别是 args[0]、args[1]，标志不能前置。保持校验器与 CLI 的命令位置一致 |
-| 首次连接时 `/register` 返回 429 | nginx 对 DCR 注册端点限流（每 IP 10 次/分，可突发 6 次）。正常客户端每次安装只注册一次，等一分钟重试 |
+| 首次连接时 `/register` 返回 429 | 使用 Nginx 备选入口时，DCR 注册端点限流（每 IP 10 次/分，可突发 6 次）。正常客户端每次安装只注册一次，等一分钟重试 |
 | `nginx: [emerg] limit_req_zone "..." is already bound` | 同机多个 MCP 用了相同 zone 名。本服务用 `lark_cli_register`，注意不要和 lark-doc 的 `lark_doc_register` 重名 |
 | `update_available` 长时间不出现 | 检查开关、GitHub 出网和缓存周期；不影响业务调用 |
 
