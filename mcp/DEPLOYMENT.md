@@ -167,6 +167,12 @@ sudo tar -C /var/lib/lark-doc -cf - . |
 sudo docker compose up -d --no-build --wait --wait-timeout 180
 ```
 
+切换前用一个迁移前已注册的客户端发起授权，确认能进入同意页。新注册成功只能证明当前目录可写。若旧客户端显示 `Client Not Registered`，按以下步骤检查。
+
+1. 当前 Compose 默认使用 `/var/lib/lark-doc/data/fastmcp/oauth-proxy/`。检查持久卷中是否还有旧的 `/var/lib/lark-doc/fastmcp/oauth-proxy/`。若配置过 `FASTMCP_HOME`，以实际生效目录为准。全新部署无需导入旧记录。
+2. 备份两套目录。核对服务来源和签名密钥指纹，在隔离副本中用当前 FastMCP 校验旧注册能否读取。指纹不同或无法读取时，先核对密钥和依赖版本。
+3. 暂停写入，只将同一指纹下客户端注册集合（`S_mcp_oauth_proxy_clients-*` 目录）中缺失且仍有效的注册文件补入当前集合，保留现有文件和服务用户权限。不要覆盖含绝对路径的 `*-info.json` 索引，也不要随注册记录恢复旧令牌或授权事务。恢复服务后分别核对新旧客户端，必要时重新登录。
+
 确认容器内飞书授权、OAuth 会话和第 6 节业务验收正常后，禁用旧 unit。若切换失败，停止 Compose 的 `mcp` 后启动旧 unit。原目录和 Compose 卷各自保留。
 
 四个工具型 CLI 服务用 `scripts/prepare-cli.sh` 记录二进制版本。首次部署解析官方稳定版，重建复用版本记录。Colab CLI 版本由 Python 锁文件管理。

@@ -953,7 +953,15 @@ def _https_config(
             f"HTTP transport requires configured authentication: set {AUTH_MODE_ENV} "
             "(github or token), or pass --allow-unauthenticated for local-only use"
         )
-    if not _is_loopback(host) and not cert:
+    # Compose publishes this authenticated listener only on the host loopback
+    # interface. Caddy terminates TLS before forwarding to that port.
+    compose_proxy = (
+        os.environ.get("LARK_MCP_RUNTIME") == "compose"
+        and host == "0.0.0.0"
+        and AUTH_PROVIDER is not None
+        and not allow_unauthenticated
+    )
+    if not _is_loopback(host) and not cert and not compose_proxy:
         raise RuntimeError("public HTTP binding requires --tls-cert and --tls-key")
     if cert:
         if AUTH_PROVIDER is None:
