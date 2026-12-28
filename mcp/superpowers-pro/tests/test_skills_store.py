@@ -414,6 +414,25 @@ class SkillsStoreTests(unittest.TestCase):
         self.assertEqual(snap4.commit, "2222222")
         self.assertEqual(calls["count"], 3)
 
+    def test_parse_skill_tarball_rejects_oversized_decompressed_non_skill_member(self):
+        # A tiny compressed file outside skills/ must still trip the decompressed stream cap.
+        tarball = _make_tarball(
+            {
+                "skills/brainstorming/SKILL.md": SAMPLE_SKILL_MD,
+                "docs/padding.bin": b"\x00" * (2 * 1024 * 1024),
+            }
+        )
+        self.assertLess(len(tarball), 32 * 1024)
+        with self.assertRaisesRegex(ValueError, "maximum decompressed size"):
+            skills_store.parse_skill_tarball(
+                tarball,
+                repo="obra/superpowers",
+                ref="main",
+                etag=None,
+                fetched_at=1_000.0,
+                max_decompressed_bytes=512 * 1024,
+            )
+
     def test_catalog_coalesces_concurrent_fetches_onto_single_upstream_request(self):
         tarball = _make_tarball(
             {"skills/brainstorming/SKILL.md": SAMPLE_SKILL_MD},
@@ -495,7 +514,7 @@ class SkillsStoreTests(unittest.TestCase):
         self.assertFalse(failed.refreshed)
         self.assertFalse(failed.changed)
         self.assertFalse(failed.skipped)
-        self.assertTrue(failed.serving_stale)
+        self.assertFalse(failed.serving_stale)
         self.assertIsNotNone(failed.error)
         self.assertNotIn(secret, failed.error)
 
@@ -563,7 +582,7 @@ class SkillsStoreTests(unittest.TestCase):
         chunks_yielded["count"] = 0
         res = warm_catalog.refresh()
         self.assertFalse(res.refreshed)
-        self.assertTrue(res.serving_stale)
+        self.assertFalse(res.serving_stale)
         self.assertEqual(res.snapshot.commit, "abc1234")
         self.assertIsNotNone(res.error)
         self.assertLess(chunks_yielded["count"], 50)
@@ -612,7 +631,7 @@ class SkillsStoreTests(unittest.TestCase):
         mode["response"] = "503"
         failed = catalog.refresh()
         self.assertFalse(failed.refreshed)
-        self.assertTrue(failed.serving_stale)
+        self.assertFalse(failed.serving_stale)
         self.assertIsNotNone(failed.error)
         self.assertIs(failed.snapshot, snap1)
         self.assertEqual(calls["count"], 2)
@@ -638,6 +657,25 @@ class SkillsStoreTests(unittest.TestCase):
         self.assertFalse(stale4)
         self.assertEqual(snap4.commit, "2222222")
         self.assertEqual(calls["count"], 3)
+
+    def test_parse_skill_tarball_rejects_oversized_decompressed_non_skill_member(self):
+        # A tiny compressed file outside skills/ must still trip the decompressed stream cap.
+        tarball = _make_tarball(
+            {
+                "skills/brainstorming/SKILL.md": SAMPLE_SKILL_MD,
+                "docs/padding.bin": b"\x00" * (2 * 1024 * 1024),
+            }
+        )
+        self.assertLess(len(tarball), 32 * 1024)
+        with self.assertRaisesRegex(ValueError, "maximum decompressed size"):
+            skills_store.parse_skill_tarball(
+                tarball,
+                repo="obra/superpowers",
+                ref="main",
+                etag=None,
+                fetched_at=1_000.0,
+                max_decompressed_bytes=512 * 1024,
+            )
 
 
 if __name__ == "__main__":

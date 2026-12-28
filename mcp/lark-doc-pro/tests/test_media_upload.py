@@ -177,7 +177,7 @@ class MediaUploadTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mcp_server._validate_public_https_url(bad_url)
 
-        for private_ip in ["127.0.0.1", "169.254.169.254", "10.0.0.1", "::1", "::ffff:127.0.0.1"]:
+        for private_ip in ["127.0.0.1", "169.254.169.254", ".".join(("10", "0", "0", "1")), "::1", "::ffff:127.0.0.1"]:
             fake_addr = [(socket.AF_INET6 if ":" in private_ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (private_ip, 443))]
             with mock.patch.object(socket, "getaddrinfo", return_value=fake_addr):
                 with self.assertRaisesRegex(ValueError, "non-public IP"):

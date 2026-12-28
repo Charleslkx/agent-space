@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import gzip
 import io
 import logging
 import math
@@ -26,6 +27,7 @@ DEFAULT_REFRESH_INTERVAL_SECONDS = 86400
 DEFAULT_MIN_REFRESH_INTERVAL_SECONDS = 60
 ERROR_RETRY_INTERVAL_SECONDS = 300
 MAX_TARBALL_BYTES = 20 * 1024 * 1024
+MAX_DECOMPRESSED_TAR_BYTES = 64 * 1024 * 1024
 MAX_FILE_BYTES = 512 * 1024
 MAX_TOTAL_EXTRACTED_BYTES = 16 * 1024 * 1024
 MAX_FILES = 1000
@@ -233,6 +235,32 @@ def _parse_frontmatter(skill_md: str, directory: str) -> tuple[str, str]:
     return name, description
 
 
+class _BoundedReader:
+    """Wrap a sequential binary stream and fail once total bytes read exceed a cap."""
+
+    def __init__(self, stream: io.BufferedIOBase | gzip.GzipFile, max_bytes: int) -> None:
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self._max_bytes - self._read
+        if remaining < 0:
+            raise ValueError(
+                f"tarball exceeds maximum decompressed size ({self._max_bytes} bytes)"
+            )
+        if size is None or size < 0:
+            chunk = self._stream.read(remaining + 1)
+        else:
+            chunk = self._stream.read(size)
+        self._read += len(chunk)
+        if self._read > self._max_bytes:
+            raise ValueError(
+                f"tarball exceeds maximum decompressed size ({self._max_bytes} bytes)"
+            )
+        return chunk
+
+
 def parse_skill_tarball(
     data: bytes,
     repo: str,
@@ -243,8 +271,14 @@ def parse_skill_tarball(
     max_file_bytes: int = MAX_FILE_BYTES,
     max_total_bytes: int = MAX_TOTAL_EXTRACTED_BYTES,
     max_files: int = MAX_FILES,
+    max_decompressed_bytes: int = MAX_DECOMPRESSED_TAR_BYTES,
 ) -> SkillSnapshot:
-    if max_file_bytes <= 0 or max_total_bytes <= 0 or max_files <= 0:
+    if (
+        max_file_bytes <= 0
+        or max_total_bytes <= 0
+        or max_files <= 0
+        or max_decompressed_bytes <= 0
+    ):
         raise ValueError("tarball extraction limits must be positive")
 
     commit: str | None = None
@@ -255,7 +289,10 @@ def parse_skill_tarball(
     member_limit = max(max_files * 10, 10_000)
 
     try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        with (
+            gzip.GzipFile(fileobj=io.BytesIO(data), mode="rb") as gz,
+            tarfile.open(fileobj=_BoundedReader(gz, max_decompressed_bytes), mode="r|") as tar,
+        ):
             for member in tar:
                 members_seen += 1
                 if members_seen > member_limit:
@@ -655,9 +692,8 @@ class SkillCatalog:
                     preserved = self._snapshot or snap
                     self._last_attempt_at = fail_time
                     self._last_error_at = fail_time
-                    self._serving_stale = self._is_expired_unlocked(
-                        preserved, fail_time
-                    )
+                    is_expired = self._is_expired_unlocked(preserved, fail_time)
+                    self._serving_stale = is_expired
                 retry_after = (
                     self._config.min_refresh_interval_seconds
                     if self._config.min_refresh_interval_seconds > 0
@@ -667,7 +703,7 @@ class SkillCatalog:
                     refreshed=False,
                     changed=False,
                     skipped=False,
-                    serving_stale=True,
+                    serving_stale=is_expired,
                     snapshot=preserved,
                     retry_after_seconds=retry_after,
                     error=redacted,

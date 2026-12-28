@@ -279,3 +279,6 @@ Desktop.ini
 
 # Deployment-managed interpreters are not distributed source
 /mcp/python/
+
+# Local Qoder editor state
+.qoder/
