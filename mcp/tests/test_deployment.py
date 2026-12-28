@@ -8,7 +8,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = {'brave-search-pro': 8766, 'firecrawl-pro': 8767,
-            'exa-pro': 8769, 'lark-cli-pro': 8768, 'lark-doc-pro': 8765, 'colab-cli-mcp': 8770}
+            'exa-pro': 8769, 'lark-cli-pro': 8768, 'lark-doc-pro': 8765,
+            'colab-cli-mcp': 8770, 'superpowers-pro': 8771}
 
 
 class DeploymentTests(unittest.TestCase):

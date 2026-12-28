@@ -13,6 +13,7 @@ case "$service" in
   lark-cli-pro)     port=8768 size=2097152  timeout=190 ;;
   exa-pro)          port=8769 size=2097152  timeout=900 ;;
   colab-cli-mcp)    port=8770 size=8388608  timeout=300 ;;
+  superpowers-pro)   port=8771 size=2097152  timeout=300 ;;
   *) fail 'unknown service' ;;
 esac
 render() {

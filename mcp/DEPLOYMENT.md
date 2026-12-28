@@ -2,7 +2,7 @@
 
 版本策略按执行时点生效：未来首次配置时实时查询官方当时的最新稳定版，不以本文编写日期或仓库开发锁文件中的版本作为安装默认值。已有安装保留当前版本，明确升级时才重新查询。
 
-本文件是六个服务的统一部署入口；从任意服务的 README 或配置文档进入后，按本文件顺序执行。配置文档保留各服务的环境变量、工具边界和认证细节。默认架构采用独立域名、Caddy 自动 HTTPS、GitHub OAuth；六个服务均采用 Docker Compose。部署工作目录固定为 `/opt/mcp/<服务名>`。所有示例域名、凭据和用户标识均为占位值；真实配置只在目标服务器的私有环境文件中填写，不回写源码或部署记录。
+本文件是七个服务的统一部署入口；从任意服务的 README 或配置文档进入后，按本文件顺序执行。配置文档保留各服务的环境变量、工具边界和认证细节。默认架构采用独立域名、Caddy 自动 HTTPS、GitHub OAuth；七个服务均采用 Docker Compose。部署工作目录固定为 `/opt/mcp/<服务名>`。所有示例域名、凭据和用户标识均为占位值；真实配置只在目标服务器的私有环境文件中填写，不回写源码或部署记录。
 
 ## 1. 支持范围与部署输入
 
@@ -14,10 +14,11 @@
 | `lark-cli-pro` | `lark.example.com` | 8768 | `LARK_CLI_MCP` | `lark_cli_pro_register` | Compose |
 | `colab-cli-mcp` | `colab.example.com` | 8770 | `COLAB_MCP` | `colab_register` | Compose |
 | `lark-doc-pro` | `lark-doc.example.com` | 8765 | `LARK_MCP` | `lark_doc_pro_register` | Compose |
+| `superpowers-pro` | `superpowers.example.com` | 8771 | `SUPERPOWERS_MCP` | `superpowers_pro_register` | Compose |
 
 - 系统：Ubuntu 22.04、24.04、26.04、26.10，Debian 12、13；systemd；amd64 或 arm64。每个实例至少预留 1 GiB 内存、2 GiB 磁盘，多个实例需累加并预留构建空间。
 - 必填输入：服务名、小写公开域名、独立 GitHub OAuth App 的 Client ID／Secret、允许访问的 GitHub login，以及 Brave／Firecrawl／Exa 对应的 API Key。飞书服务还需要交互式完成应用绑定和用户授权。Colab 需要在目标服务器准备专用 Google 用户的 ADC 文件。
-- DNS：域名的全部 A／AAAA 记录指向当前服务器；没有 IPv6 服务时删除 AAAA。开放入站 TCP 80、443，保留管理员 SSH 入口；不开放 8765–8770 和 Redis。出站需访问软件源、GitHub、容器仓库及上游 API。
+- DNS：域名的全部 A／AAAA 记录指向当前服务器；没有 IPv6 服务时删除 AAAA。开放入站 TCP 80、443，保留管理员 SSH 入口；不开放 8765–8771 和 Redis。出站需访问软件源、GitHub、容器仓库及上游 API。
 - 同机服务共用一个公网入口。默认使用 Caddy。已有 Nginx 的主机可用 `MCP_PROXY=nginx` 沿用现有入口，或先迁移现有站点再切换。
 - Agent 缺少以上输入时报告缺项；已有实例先检查环境文件和运行状态，禁止用示例覆盖实际配置。GitHub、飞书和 Google 浏览器授权由用户完成。
 
@@ -40,7 +41,7 @@ sudo env DOMAIN="$DOMAIN" bash scripts/ubuntu.sh install
 sudo env DOMAIN="$DOMAIN" bash scripts/ubuntu.sh check
 ```
 
-`ubuntu.sh` 是兼容入口，Ubuntu／Debian 共用 `../scripts/linux.sh`；Lark 也接受旧的 `BASE_DOMAIN` 输入，统一流程使用完整 `DOMAIN`。六个服务的安装器使用 Docker 官方 apt 源，验证 Compose 插件和 daemon，不自动移除已有容器运行时。已具备依赖的服务器只运行 `check`；它会报告已占用的应用端口，管理员需确认是否属于当前实例。安装模式拒绝占用的应用端口。
+`ubuntu.sh` 是兼容入口，Ubuntu／Debian 共用 `../scripts/linux.sh`；Lark 也接受旧的 `BASE_DOMAIN` 输入，统一流程使用完整 `DOMAIN`。七个服务的安装器使用 Docker 官方 apt 源，验证 Compose 插件和 daemon，不自动移除已有容器运行时。已具备依赖的服务器只运行 `check`；它会报告已占用的应用端口，管理员需确认是否属于当前实例。安装模式拒绝占用的应用端口。
 
 DNS 预检只验证有解析结果，公网可达性必须从服务器外验证。`install` 会安装并启动所需的 Docker 和所选代理。已有实例使用 `check`。两个命令默认选择 Caddy，使用 Nginx 时都在 `sudo env` 中加 `MCP_PROXY=nginx`。
 
@@ -97,10 +98,10 @@ openssl rand -base64 32 | tr '+/' '-_' # STORAGE_KEY：Fernet URL-safe base64，
 openssl rand -hex 32                 # REDIS_PASSWORD
 ```
 
-Lark Doc 只使用 JWT 项，其余五个服务还需 `STORAGE_KEY`、`REDIS_PASSWORD`，并建立独立 Redis 环境文件：
+Lark Doc 只使用 JWT 项，其余六个服务还需 `STORAGE_KEY`、`REDIS_PASSWORD`，并建立独立 Redis 环境文件：
 
 ```bash
-# 仅使用 Redis 的五个服务执行。
+# 仅使用 Redis 的六个服务执行。
 sudo test -e "/etc/$SERVICE.redis.env" || sudo install -o root -g root -m 600 .redis.env.example "/etc/$SERVICE.redis.env"
 sudoedit "/etc/$SERVICE.redis.env"
 ```
@@ -111,7 +112,7 @@ Colab 的 ADC 文件必须在 Compose 启动前准备。授权与文件权限见
 
 ## 4. 启动服务
 
-### 4.1. 六个 Compose 服务
+### 4.1. 七个 Compose 服务
 
 ```bash
 sudo docker compose config --quiet
@@ -248,6 +249,7 @@ curl -fsS "https://$DOMAIN/.well-known/oauth-authorization-server"
 | Lark CLI | 检查身份后读取一个已授权资源，检查退出码 |
 | Colab CLI | `usage` 后创建命名 CPU 会话，执行 `print(2 + 2)`，验证后停止该会话 |
 | Lark Doc | `check_lark_cli` 后读取一个已授权测试文档 |
+| Superpowers | 调用 `list_skills` 确认返回技能列表与 commit，再调用 `get_skill("using-superpowers")` 检查正文 |
 
 业务调用可能消耗上游额度。读写能力验收使用明确授权的测试文档。CLI 客户端例如：
 
@@ -261,7 +263,7 @@ GUI 客户端添加远程 URL 并完成 OAuth；具体回调兼容范围见各�
 
 ### 6.1 客户端回调白名单
 
-六个服务共用同一份 `ALLOWED_CLIENT_REDIRECT_URIS`，只有 WorkBuddy 回调按服务区分。FastMCP 4 在动态注册（DCR）和 CIMD 时逐个校验客户端提交的回调，任意一个不在白名单内整次注册返回 400，客户端通常只提示“重定向网址被拒绝”或要求手填客户端 ID／密钥。GitHub OAuth App 的回调仍填写服务自己的 `https://实际DOMAIN/auth/callback`。
+七个服务共用同一份 `ALLOWED_CLIENT_REDIRECT_URIS`，只有 WorkBuddy 回调按服务区分。FastMCP 4 在动态注册（DCR）和 CIMD 时逐个校验客户端提交的回调，任意一个不在白名单内整次注册返回 400，客户端通常只提示“重定向网址被拒绝”或要求手填客户端 ID／密钥。GitHub OAuth App 的回调仍填写服务自己的 `https://实际DOMAIN/auth/callback`。
 
 | 客户端 | 回调 |
 |---|---|

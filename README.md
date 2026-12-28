@@ -13,6 +13,7 @@
 │   ├── lark-cli-pro
 │   ├── lark-doc-pro
 │   ├── scripts
+│   ├── superpowers-pro
 │   └── tests
 ├── skills
 │   ├── INSTALLATION.md

@@ -25,6 +25,7 @@ SERVERS = {
     'exa-pro': ('server.py', 'EXA_MCP'),
     'lark-cli-pro': ('server.py', 'LARK_CLI_MCP'),
     'colab-cli-mcp': ('server.py', 'COLAB_MCP'),
+    'superpowers-pro': ('server.py', 'SUPERPOWERS_MCP'),
     'lark-doc-pro': ('scripts/mcp_server.py', 'LARK_MCP'),
 }
 
@@ -118,6 +119,7 @@ def _load(service):
         f'{prefix}_GITHUB_USERS': 'Your-GitHub-Login', f'{prefix}_JWT_SIGNING_KEY': 'a' * 64,
         f'{prefix}_STORAGE_KEY': 'hCiJ0nRZ1zHMS0ZbLhCiT6VJmwCJ7bYbTuEIhTVpBAY=',
         f'{prefix}_REDIS_PASSWORD': 'redis-password', 'EXA_MCP_BOOT_PROBE': '0',
+        'SUPERPOWERS_MCP_BOOT_SYNC': '0',
     }
     spec = importlib.util.spec_from_file_location(f'oauth_contract_{service.replace("-", "_")}',
                                                   ROOT / service / path)

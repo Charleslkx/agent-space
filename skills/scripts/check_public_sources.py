@@ -25,7 +25,7 @@ MCP_REQUIRED_FILES = {
     'mcp/DEPLOYMENT.md', 'mcp/README.md', 'mcp/scripts/linux.sh',
     'mcp/brave-search-pro/server.py', 'mcp/colab-cli-mcp/server.py', 'mcp/exa-pro/server.py',
     'mcp/firecrawl-pro/server.py', 'mcp/lark-cli-pro/server.py',
-    'mcp/lark-doc-pro/scripts/mcp_server.py',
+    'mcp/lark-doc-pro/scripts/mcp_server.py', 'mcp/superpowers-pro/server.py',
 }
 MCP_RUNTIME_DIRS = {
     '.cache', '.fastmcp', '.firecrawl', '.git', '.lark_publish', '.pytest_cache',
