@@ -18,8 +18,10 @@
 ├── skills
 │   ├── INSTALLATION.md
 │   ├── README.md
+│   ├── agy-quota-monitor
 │   ├── claude-code-notify-hook
 │   ├── codex-notify-hook
+│   ├── codex-quota-monitor
 │   ├── codex-usage-status
 │   ├── copilot-notify-hook
 │   ├── cursor-notify-hook

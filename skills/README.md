@@ -14,6 +14,8 @@
 | Copilot CLI 通知 | [copilot-notify-hook](copilot-notify-hook/SKILL.md) |
 | OpenCode 通知 | [opencode-notify-hook](opencode-notify-hook/SKILL.md) |
 | Codex 只读用量 | [codex-usage-status](codex-usage-status/SKILL.md) |
+| Codex 五小时额度监控与恢复 | [codex-quota-monitor](codex-quota-monitor/SKILL.md) |
+| AGY 额度监控与自动会话恢复 | [agy-quota-monitor](agy-quota-monitor/SKILL.md) |
 | Obsidian 知识库规范 | [obsidian-vault-governance](obsidian-vault-governance/SKILL.md) |
 
 所有示例使用占位值。飞书应用创建和测试投递在目标账户完成，源码、分发包和验收记录均不保存真实私人信息。
