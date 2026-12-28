@@ -8,12 +8,12 @@
 
 | 服务目录／`SERVICE` | 示例 `DOMAIN` | 本机端口 | 环境变量前缀 | Nginx 限流区 | 运行方式 |
 |---|---|---|---|---|---|
-| `brave-search-mcp` | `brave.example.com` | 8766 | `BRAVE_MCP` | `brave_register` | Compose |
-| `firecrawl-mcp` | `firecrawl.example.com` | 8767 | `FIRECRAWL_MCP` | `firecrawl_register` | Compose |
-| `exa-mcp` | `exa.example.com` | 8769 | `EXA_MCP` | `exa_register` | Compose |
-| `lark-cli-mcp` | `lark.example.com` | 8768 | `LARK_CLI_MCP` | `lark_cli_register` | Compose |
+| `brave-search-pro` | `brave.example.com` | 8766 | `BRAVE_MCP` | `brave_search_pro_register` | Compose |
+| `firecrawl-pro` | `firecrawl.example.com` | 8767 | `FIRECRAWL_MCP` | `firecrawl_pro_register` | Compose |
+| `exa-pro` | `exa.example.com` | 8769 | `EXA_MCP` | `exa_pro_register` | Compose |
+| `lark-cli-pro` | `lark.example.com` | 8768 | `LARK_CLI_MCP` | `lark_cli_pro_register` | Compose |
 | `colab-cli-mcp` | `colab.example.com` | 8770 | `COLAB_MCP` | `colab_register` | Compose |
-| `lark-doc` | `lark-doc.example.com` | 8765 | `LARK_MCP` | `lark_doc_register` | Compose |
+| `lark-doc-pro` | `lark-doc.example.com` | 8765 | `LARK_MCP` | `lark_doc_pro_register` | Compose |
 
 - 系统：Ubuntu 22.04、24.04、26.04、26.10，Debian 12、13；systemd；amd64 或 arm64。每个实例至少预留 1 GiB 内存、2 GiB 磁盘，多个实例需累加并预留构建空间。
 - 必填输入：服务名、小写公开域名、独立 GitHub OAuth App 的 Client ID／Secret、允许访问的 GitHub login，以及 Brave／Firecrawl／Exa 对应的 API Key。飞书服务还需要交互式完成应用绑定和用户授权。Colab 需要在目标服务器准备专用 Google 用户的 ADC 文件。
@@ -31,7 +31,7 @@
 
 ```bash
 # 用表中当前要部署的服务和实际域名替换这两个值。
-SERVICE=brave-search-mcp
+SERVICE=brave-search-pro
 DOMAIN=brave.example.com
 cd "/opt/mcp/$SERVICE"
 sudo apt-get update
@@ -80,7 +80,7 @@ systemctl show caddy -p LoadState -p ActiveState -p ExecStart -p ExecReload
 | Homepage URL | `https://实际DOMAIN` |
 | Authorization callback URL | `https://实际DOMAIN/auth/callback` |
 
-首次部署复制示例；命令通过 `test` 防止覆盖已有环境文件。Lark Doc 的环境文件名同样为 `/etc/lark-doc.env`。
+首次部署复制示例；命令通过 `test` 防止覆盖已有环境文件。Lark Doc 的环境文件名同样为 `/etc/lark-doc-pro.env`。
 
 ```bash
 sudo test -e "/etc/$SERVICE.env" || sudo install -o root -g root -m 600 .env.example "/etc/$SERVICE.env"
@@ -116,7 +116,7 @@ Colab 的 ADC 文件必须在 Compose 启动前准备。授权与文件权限见
 ```bash
 sudo docker compose config --quiet
 sudo python3 ../scripts/prepare-python.py "$SERVICE"
-case "$SERVICE" in brave-search-mcp|firecrawl-mcp|lark-cli-mcp|lark-doc) sudo bash scripts/prepare-cli.sh ;; esac
+case "$SERVICE" in brave-search-pro|firecrawl-pro|lark-cli-pro|lark-doc-pro) sudo bash scripts/prepare-cli.sh ;; esac
 sudo docker compose build --pull
 sudo docker compose up -d --wait --wait-timeout 180
 sudo docker compose ps -a
@@ -124,7 +124,7 @@ sudo docker compose ps -a
 
 `redis-init`／`state-init` 正常应以退出码 0 结束，MCP 应为 healthy，使用 Redis 的部署中 Redis 也应为 healthy。应用端口仅绑定回环地址，Redis 无宿主机端口；健康检查只代表监听可用，业务验收见第 6 节。Compose 命令统一以 sudo 运行，以读取 root 所有的 0600 环境文件；不运行会把密钥展开到终端的 `docker compose config`。
 
-`lark-cli-mcp` 接着在容器的持久卷内配置共享身份：
+`lark-cli-pro` 接着在容器的持久卷内配置共享身份：
 
 ```bash
 sudo docker compose exec mcp lark-cli config init --new
@@ -144,7 +144,7 @@ Lark Doc 将飞书凭据和 FastMCP OAuth 状态保存在 `lark-state`，将媒�
 
 从旧 systemd 部署迁移时，保留 `/etc/lark-doc.env`、`/var/lib/lark-doc`、CLI 版本、Python 记录和旧服务单元的备份。保留原域名、GitHub OAuth App 和签名密钥。先用 `ubuntu.sh check` 核对宿主机及入口。配置静态 Token 文件时，将其放入待迁移的状态目录，并使用容器内的对应路径。
 
-在停止旧服务前，记录当前宿主机 CLI 版本，用实测版本替换下方占位值。复用已有 `deploy/python/`；若旧实例缺少记录，先用 `prepare-python.py lark-doc --native` 从可运行的原生虚拟环境补齐。构建期间旧服务可继续使用：
+在停止旧服务前，记录当前宿主机 CLI 版本，用实测版本替换下方占位值。复用已有 `deploy/python/`；若旧实例缺少记录，先用 `prepare-python.py lark-doc-pro --native` 从可运行的原生虚拟环境补齐。构建期间旧服务可继续使用：
 
 ```bash
 /usr/local/bin/lark-cli --version
@@ -163,19 +163,32 @@ sudo docker compose run --rm --no-deps -T state-init
 set -o pipefail
 sudo tar -C /var/lib/lark-doc -cf - . |
   sudo docker compose run --rm --no-deps -T --entrypoint tar mcp \
-    --extract --no-same-owner --file - --directory /var/lib/lark-doc
+    --extract --no-same-owner --file - --directory /var/lib/lark-doc-pro
 sudo docker compose up -d --no-build --wait --wait-timeout 180
 ```
 
 切换前用一个迁移前已注册的客户端发起授权，确认能进入同意页。新注册成功只能证明当前目录可写。若旧客户端显示 `Client Not Registered`，按以下步骤检查。
 
-1. 当前 Compose 默认使用 `/var/lib/lark-doc/data/fastmcp/oauth-proxy/`。检查持久卷中是否还有旧的 `/var/lib/lark-doc/fastmcp/oauth-proxy/`。若配置过 `FASTMCP_HOME`，以实际生效目录为准。全新部署无需导入旧记录。
+1. 当前 Compose 默认使用 `/var/lib/lark-doc-pro/data/fastmcp/oauth-proxy/`。检查持久卷中是否还有旧的 `/var/lib/lark-doc/fastmcp/oauth-proxy/`。若配置过 `FASTMCP_HOME`，以实际生效目录为准。全新部署无需导入旧记录。
 2. 备份两套目录。核对服务来源和签名密钥指纹，在隔离副本中用当前 FastMCP 校验旧注册能否读取。指纹不同或无法读取时，先核对密钥和依赖版本。
 3. 暂停写入，只将同一指纹下客户端注册集合（`S_mcp_oauth_proxy_clients-*` 目录）中缺失且仍有效的注册文件补入当前集合，保留现有文件和服务用户权限。不要覆盖含绝对路径的 `*-info.json` 索引，也不要随注册记录恢复旧令牌或授权事务。恢复服务后分别核对新旧客户端，必要时重新登录。
 
 确认容器内飞书授权、OAuth 会话和第 6 节业务验收正常后，禁用旧 unit。若切换失败，停止 Compose 的 `mcp` 后启动旧 unit。原目录和 Compose 卷各自保留。
 
 四个工具型 CLI 服务用 `scripts/prepare-cli.sh` 记录二进制版本。首次部署解析官方稳定版，重建复用版本记录。Colab CLI 版本由 Python 锁文件管理。
+
+### 4.3. 服务改名迁移
+
+`brave-search-mcp`、`firecrawl-mcp`、`exa-mcp`、`lark-cli-mcp` 和 `lark-doc` 已改名为 `brave-search-pro`、`firecrawl-pro`、`exa-pro`、`lark-cli-pro` 和 `lark-doc-pro`；`colab-cli-mcp` 不变。端口、公开域名、环境变量前缀和 GitHub OAuth App 都不变。
+
+改名同时变化的还有：服务目录与 `/opt/mcp/<服务名>`、`/etc/<服务名>.env` 和 `/etc/<服务名>.redis.env`、Compose 项目名及由它派生的卷名、Caddy 站点 `/etc/caddy/mcp-sites/<服务名>.caddy`、Nginx 站点 `/etc/nginx/sites-available/<服务名>` 与限流区名、客户端注册名，以及 WorkBuddy 回调 `workbuddy://workbuddy/mcp/custom-mcp%3A<注册名>/oauth/callback`。Lark Doc 另包括 `/var/lib/lark-doc-pro`、systemd 单元 `lark-doc-pro.service` 和静态 Token 的 `client_id`。
+
+1. 按第 7 节备份环境文件、状态卷、`deploy/python/` 和 `deploy/*-cli.version`，记录代码 commit 和镜像 ID。
+2. 停止旧实例：在旧目录执行 `sudo docker compose stop`；Lark Doc 的旧 systemd 部署另执行 `sudo systemctl disable --now lark-doc-mcp.service`。
+3. 把 `/opt/mcp/<旧名>` 同步为 `/opt/mcp/<新名>`，并把环境文件改成新服务名；Lark Doc 另把 `/var/lib/lark-doc` 迁到 `/var/lib/lark-doc-pro`，安装新单元。
+4. 删除旧服务名的 Caddy／Nginx 站点文件，再按第 5 节用新服务名重新发布，域名不变。
+5. 按第 4.1 节构建启动。Compose 项目名变化会新建空卷，按第 4.2 节的方式把旧卷数据复制到新卷；旧卷和旧目录保留到验收通过。
+6. 按第 6 节用新注册名重新添加客户端并验收。WorkBuddy 回调已变化，需要重新添加连接器并重新授权；Lark Doc 的静态 Token 客户端按新的 `client_id` 更新。
 
 ## 5. 发布 HTTPS 端点
 

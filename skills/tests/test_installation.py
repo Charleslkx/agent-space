@@ -163,7 +163,7 @@ class FeishuSetupTests(unittest.TestCase):
             with self.assertRaises(ValueError): SETUP.write_env(link, {'FEISHU_APP_SECRET':'new-test-value'})
 
     def test_credentials_cannot_be_written_into_distributed_sources(self):
-        for directory in [ROOT/'codex-notify-hook', ROOT.parent/'mcp/lark-doc']:
+        for directory in [ROOT/'codex-notify-hook', ROOT.parent/'mcp/lark-doc-pro']:
             target = directory/'private-test.env'
             with self.assertRaises(ValueError):
                 SETUP.write_env(target, {'FEISHU_APP_SECRET':'your-test-secret'})
@@ -247,7 +247,7 @@ class PublicSourceTests(unittest.TestCase):
         self.assertNotIn(connector, output)
 
     def test_mcp_archive_rejects_missing_service_entry_point(self):
-        path = 'mcp/lark-doc/scripts/mcp_server.py'
+        path = 'mcp/lark-doc-pro/scripts/mcp_server.py'
         _, found, output = self.check_mcp_archive({path: None})
         self.assertEqual(found, 2)
         self.assertIn(f'{path}: missing required distribution file', output)

@@ -7,8 +7,8 @@ import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVICES = {'brave-search-mcp': 8766, 'firecrawl-mcp': 8767,
-            'exa-mcp': 8769, 'lark-cli-mcp': 8768, 'lark-doc': 8765, 'colab-cli-mcp': 8770}
+SERVICES = {'brave-search-pro': 8766, 'firecrawl-pro': 8767,
+            'exa-pro': 8769, 'lark-cli-pro': 8768, 'lark-doc-pro': 8765, 'colab-cli-mcp': 8770}
 
 
 class DeploymentTests(unittest.TestCase):
@@ -20,8 +20,8 @@ class DeploymentTests(unittest.TestCase):
                     ['bash', str(ROOT / 'scripts/caddy.sh'), service, 'render'],
                     env={**os.environ, 'DOMAIN': domain}, text=True, capture_output=True,
                     check=True)
-                size = {'lark-doc': 32, 'colab-cli-mcp': 8}.get(service, 2) * 1024**2
-                timeout = {'exa-mcp': 900, 'lark-cli-mcp': 190}.get(service, 300)
+                size = {'lark-doc-pro': 32, 'colab-cli-mcp': 8}.get(service, 2) * 1024**2
+                timeout = {'exa-pro': 900, 'lark-cli-pro': 190}.get(service, 300)
                 self.assertTrue(result.stdout.startswith(f'{domain} {{\n'))
                 self.assertIn(f'reverse_proxy 127.0.0.1:{port} {{', result.stdout)
                 self.assertIn(f'max_size {size}\n', result.stdout)
@@ -55,9 +55,9 @@ class DeploymentTests(unittest.TestCase):
                        'a..example.com', '-a.example.com', 'a-.example.com',
                        'A.example.com', 'a' * 64 + '.example.com',
                        'example.com;id', 'example.com\nfoo']:
-            for script, args in [('caddy.sh', ['exa-mcp', 'install']),
-                                 ('nginx.sh', ['exa-mcp', 'tls']),
-                                 ('linux.sh', ['exa-mcp', '8769', 'install'])]:
+            for script, args in [('caddy.sh', ['exa-pro', 'install']),
+                                 ('nginx.sh', ['exa-pro', 'tls']),
+                                 ('linux.sh', ['exa-pro', '8769', 'install'])]:
                 with self.subTest(domain=domain, script=script):
                     result = subprocess.run(['bash', str(ROOT / 'scripts' / script), *args],
                                             env={**os.environ, 'DOMAIN': domain},

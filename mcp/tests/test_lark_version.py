@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[1]/'lark-cli-mcp/scripts/prepare-cli.sh'
+SCRIPT = Path(__file__).resolve().parents[1]/'lark-cli-pro/scripts/prepare-cli.sh'
 UPDATE = SCRIPT.with_name('update-cli.sh')
 
 
@@ -73,13 +73,13 @@ esac
 
     def test_lark_doc_update_reuses_lark_cli_logic_with_its_own_record(self):
         source_root = SCRIPT.parents[2]
-        doc_scripts = self.base/'lark-doc/scripts'
-        cli_scripts = self.base/'lark-cli-mcp/scripts'
+        doc_scripts = self.base/'lark-doc-pro/scripts'
+        cli_scripts = self.base/'lark-cli-pro/scripts'
         doc_scripts.mkdir(parents=True)
         cli_scripts.mkdir(parents=True)
         for name in ('prepare-cli.sh', 'update-cli.sh'):
-            shutil.copy2(source_root/'lark-doc/scripts'/name, doc_scripts/name)
-            shutil.copy2(source_root/'lark-cli-mcp/scripts'/name, cli_scripts/name)
+            shutil.copy2(source_root/'lark-doc-pro/scripts'/name, doc_scripts/name)
+            shutil.copy2(source_root/'lark-cli-pro/scripts'/name, cli_scripts/name)
         result = subprocess.run(
             ['bash', str(doc_scripts/'update-cli.sh')],
             env={**self.env, 'MOCK_CONTAINER': 'existing'}, capture_output=True, text=True,
@@ -88,7 +88,7 @@ esac
         self.assertEqual((doc_scripts.parent/'deploy/lark-cli.version').read_text().strip(), '9.9.9')
         self.assertFalse(self.record.exists())
         self.assertFalse((cli_scripts.parent/'deploy/lark-cli.version').exists())
-        self.assertIn('lark-doc-rollback:', result.stdout)
+        self.assertIn('lark-doc-pro-rollback:', result.stdout)
 
     def test_failed_upgrade_restores_installed_record_and_image(self):
         for flag in ['MOCK_BUILD_FAIL','MOCK_UP_FAIL_ONCE']:
@@ -97,7 +97,7 @@ esac
                 self.assertNotEqual(result.returncode,0)
                 self.assertEqual(self.record.read_text().strip(),'1.2.3')
                 log=(self.root/'docker.log').read_text()
-                self.assertIn('image tag lark-cli-mcp-rollback:',log)
+                self.assertIn('image tag lark-cli-pro-rollback:',log)
                 self.assertIn('compose up -d --no-build',log)
 
     def test_dry_run_does_not_create_a_version_record(self):
@@ -107,7 +107,7 @@ esac
         self.assertNotIn('compose build',(self.root/'docker.log').read_text())
 
     def test_all_cli_services_resolve_latest_then_preserve_the_record(self):
-        for service,record in [('brave-search-mcp','brave-cli'),('firecrawl-mcp','firecrawl-cli'),('lark-cli-mcp','lark-cli')]:
+        for service,record in [('brave-search-pro','brave-cli'),('firecrawl-pro','firecrawl-cli'),('lark-cli-pro','lark-cli')]:
             with self.subTest(service=service):
                 script=SCRIPT.parents[2]/service/'scripts/prepare-cli.sh'
                 shutil.copy2(script,self.root/'scripts/prepare-cli.sh')
@@ -117,7 +117,7 @@ esac
                 self.assertEqual(self.run_script(MOCK_NETWORK_FAIL='1').returncode,0)
 
     def test_future_fresh_install_uses_release_returned_at_execution(self):
-        for service, record in [('brave-search-mcp','brave-cli'),('firecrawl-mcp','firecrawl-cli'),('lark-cli-mcp','lark-cli')]:
+        for service, record in [('brave-search-pro','brave-cli'),('firecrawl-pro','firecrawl-cli'),('lark-cli-pro','lark-cli')]:
             with self.subTest(service=service):
                 shutil.copy2(SCRIPT.parents[2]/service/'scripts/prepare-cli.sh',self.root/'scripts/prepare-cli.sh')
                 release=json.dumps({'tag_name':'v42.7.19','draft':False,'prerelease':False})

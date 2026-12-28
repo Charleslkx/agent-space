@@ -4,7 +4,7 @@ The static checks run anywhere. The registration checks import each service and
 need its dependencies, so run them from the mcp/ directory with that service's
 environment (running from the repository root clashes with the mcp package):
 
-    MCP_SERVICE=exa-mcp exa-mcp/deploy/python/.venv/bin/python -B -m unittest tests.test_oauth_clients
+    MCP_SERVICE=exa-pro exa-pro/deploy/python/.venv/bin/python -B -m unittest tests.test_oauth_clients
 
 Without MCP_SERVICE every service is tried and those that cannot be imported are
 skipped.
@@ -20,12 +20,12 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVERS = {
-    'brave-search-mcp': ('server.py', 'BRAVE_MCP'),
-    'firecrawl-mcp': ('server.py', 'FIRECRAWL_MCP'),
-    'exa-mcp': ('server.py', 'EXA_MCP'),
-    'lark-cli-mcp': ('server.py', 'LARK_CLI_MCP'),
+    'brave-search-pro': ('server.py', 'BRAVE_MCP'),
+    'firecrawl-pro': ('server.py', 'FIRECRAWL_MCP'),
+    'exa-pro': ('server.py', 'EXA_MCP'),
+    'lark-cli-pro': ('server.py', 'LARK_CLI_MCP'),
     'colab-cli-mcp': ('server.py', 'COLAB_MCP'),
-    'lark-doc': ('scripts/mcp_server.py', 'LARK_MCP'),
+    'lark-doc-pro': ('scripts/mcp_server.py', 'LARK_MCP'),
 }
 
 GEMINI_WEB = [
@@ -105,8 +105,8 @@ class AllowlistTests(unittest.TestCase):
 
 
 def _base_url(service):
-    # lark-cli-mcp requires its public origin to start with lark.
-    return 'https://lark.example.com' if service == 'lark-cli-mcp' else f'https://{service}.example.com'
+    # lark-cli-pro requires its public origin to start with lark.
+    return 'https://lark.example.com' if service == 'lark-cli-pro' else f'https://{service}.example.com'
 
 
 def _load(service):
@@ -897,8 +897,8 @@ class RegistrationTests(unittest.TestCase):
         with self.assertRaises(Exception):
             provider.jwt_issuer.verify_token(legacy_access, expected_token_use='refresh')
 
-        # lark-doc root-resource rewrite must still normalize `base_url` -> `base_url/mcp`.
-        if service == 'lark-doc':
+        # lark-doc-pro root-resource rewrite must still normalize `base_url` -> `base_url/mcp`.
+        if service == 'lark-doc-pro':
             captured = {}
 
             async def fake_super_authorize(self_obj, client_arg, params_arg):

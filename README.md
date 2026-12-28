@@ -6,12 +6,12 @@
 ├── mcp
 │   ├── DEPLOYMENT.md
 │   ├── README.md
-│   ├── brave-search-mcp
+│   ├── brave-search-pro
 │   ├── colab-cli-mcp
-│   ├── exa-mcp
-│   ├── firecrawl-mcp
-│   ├── lark-cli-mcp
-│   ├── lark-doc
+│   ├── exa-pro
+│   ├── firecrawl-pro
+│   ├── lark-cli-pro
+│   ├── lark-doc-pro
 │   ├── scripts
 │   └── tests
 ├── skills

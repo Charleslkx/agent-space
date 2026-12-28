@@ -7,11 +7,11 @@ domain=${DOMAIN:?set DOMAIN to the full public hostname}
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [[ ${#domain} -le 253 && "$domain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] || fail 'invalid DOMAIN: use a lowercase hostname without scheme, port or path'
 case "$service" in
-  lark-doc)         port=8765 size=33554432 timeout=300 ;;
-  brave-search-mcp) port=8766 size=2097152  timeout=300 ;;
-  firecrawl-mcp)    port=8767 size=2097152  timeout=300 ;;
-  lark-cli-mcp)     port=8768 size=2097152  timeout=190 ;;
-  exa-mcp)          port=8769 size=2097152  timeout=900 ;;
+  lark-doc-pro)     port=8765 size=33554432 timeout=300 ;;
+  brave-search-pro) port=8766 size=2097152  timeout=300 ;;
+  firecrawl-pro)    port=8767 size=2097152  timeout=300 ;;
+  lark-cli-pro)     port=8768 size=2097152  timeout=190 ;;
+  exa-pro)          port=8769 size=2097152  timeout=900 ;;
   colab-cli-mcp)    port=8770 size=8388608  timeout=300 ;;
   *) fail 'unknown service' ;;
 esac
