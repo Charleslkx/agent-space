@@ -35,12 +35,82 @@ print(json.dumps([dict(row) for row in con.execute(query)]))
 `;
 
 const PYTHON_LOCKS = `
-import fcntl, json, os, sys
+import fcntl, json, os, shutil, subprocess, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
 action = sys.argv[2]
 target = sys.argv[3] if len(sys.argv) > 3 else ""
+host_pid = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].isdigit() else None
+
+def is_descendant(pid, ancestor_pid):
+    if not ancestor_pid or ancestor_pid <= 1 or pid <= 0:
+        return False
+    current = pid
+    seen = set()
+    for _ in range(16):
+        if current == ancestor_pid:
+            return True
+        if current <= 1 or current in seen:
+            return False
+        seen.add(current)
+        try:
+            out = subprocess.check_output(
+                ["ps", "-o", "ppid=", "-p", str(current)],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=2,
+            ).strip()
+            current = int(out)
+        except Exception:
+            return False
+    return False
+
+def find_holders(path):
+    lsof = shutil.which("lsof")
+    if not lsof:
+        return []
+    try:
+        proc = subprocess.run(
+            [lsof, "-F", "pc", "--", str(path)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return []
+    holders = []
+    seen_pids = set()
+    pid = None
+    command = ""
+    for line in proc.stdout.splitlines():
+        if not line:
+            continue
+        prefix, value = line[0], line[1:]
+        if prefix == "p":
+            if pid is not None and pid not in seen_pids:
+                seen_pids.add(pid)
+                holders.append({
+                    "pid": pid,
+                    "command": command,
+                    "ownedByCurrentHost": is_descendant(pid, host_pid),
+                })
+            try:
+                pid = int(value)
+            except ValueError:
+                pid = None
+            command = ""
+        elif prefix == "c":
+            command = value
+    if pid is not None and pid not in seen_pids:
+        seen_pids.add(pid)
+        holders.append({
+            "pid": pid,
+            "command": command,
+            "ownedByCurrentHost": is_descendant(pid, host_pid),
+        })
+    return holders
 
 def inspect(path):
     fd = os.open(path, os.O_RDONLY)
@@ -92,12 +162,16 @@ for path in paths:
         status = "missing"
     except OSError:
         status = "unknown"
-    results.append({"id": session_id, "status": status})
+    entry = {"id": session_id, "status": status}
+    if status == "live":
+        entry["holders"] = find_holders(path)
+    results.append(entry)
 
 print(json.dumps(results))
 `;
 
 const exitingSessions = new Set();
+let restartingExtensionHost = false;
 
 function runFile(command, args) {
   return new Promise((resolve, reject) => {
@@ -126,7 +200,77 @@ function getConfig() {
   return {
     exitOnEditorClose: configuration.get("exitOnEditorClose", true),
     releaseStaleWriterLocks: configuration.get("releaseStaleWriterLocks", true),
+    restartHostToReleaseLocks: configuration.get(
+      "restartHostToReleaseLocks",
+      true,
+    ),
   };
+}
+
+async function restartExtensionHost() {
+  if (restartingExtensionHost) return false;
+  restartingExtensionHost = true;
+  try {
+    let command = "workbench.action.restartExtensionHost";
+    if (typeof vscode.commands.getCommands === "function") {
+      try {
+        const commands = await vscode.commands.getCommands(true);
+        if (
+          Array.isArray(commands) &&
+          !commands.includes("workbench.action.restartExtensionHost")
+        ) {
+          command = "workbench.action.reloadWindow";
+        }
+      } catch {
+        // Ignore and try restartExtensionHost directly.
+      }
+    }
+    try {
+      await vscode.commands.executeCommand(command);
+    } catch (error) {
+      if (command === "workbench.action.restartExtensionHost") {
+        await vscode.commands.executeCommand("workbench.action.reloadWindow");
+      } else {
+        throw error;
+      }
+    }
+    return true;
+  } finally {
+    restartingExtensionHost = false;
+  }
+}
+
+function isOwnedByCurrentHost(lock) {
+  return (
+    Array.isArray(lock?.holders) &&
+    lock.holders.some((holder) => holder.ownedByCurrentHost)
+  );
+}
+
+function externalHolders(lock) {
+  return Array.isArray(lock?.holders)
+    ? lock.holders.filter((holder) => !holder.ownedByCurrentHost)
+    : [];
+}
+
+function formatHolders(holders) {
+  return holders
+    .map((holder) =>
+      holder.command
+        ? `${holder.command} (PID ${holder.pid})`
+        : `PID ${holder.pid}`,
+    )
+    .join("、");
+}
+
+async function promptRestartExtensionHost(message) {
+  const choice = await vscode.window.showWarningMessage(
+    message,
+    "重启扩展宿主",
+  );
+  if (choice === "重启扩展宿主") {
+    await restartExtensionHost();
+  }
 }
 
 async function promptReload(message) {
@@ -330,6 +474,7 @@ async function inspectWriterLocks(sessionId) {
       writerLockDir(),
       "inspect",
       sessionId || "",
+      String(process.pid || ""),
     ]);
     return JSON.parse(stdout || "[]");
   } catch (error) {
@@ -346,6 +491,7 @@ async function releaseStaleWriterLocks(sessionId) {
       writerLockDir(),
       "release",
       sessionId || "",
+      String(process.pid || ""),
     ]);
     return JSON.parse(stdout || "[]");
   } catch (error) {
@@ -372,18 +518,58 @@ async function closeCodexEditors(sessionId) {
   if (tabs.length > 0) await vscode.window.tabGroups.close(tabs, true);
 }
 
-async function exitSession(sessionId, { closeEditors = true } = {}) {
+async function exitSession(
+  sessionId,
+  { closeEditors = true, allowAutoRestart = true } = {},
+) {
   if (!sessionId || exitingSessions.has(sessionId)) {
-    return { sessionId, locks: [] };
+    return { sessionId, locks: [], action: "skipped" };
   }
 
   exitingSessions.add(sessionId);
   try {
     if (closeEditors) await closeCodexEditors(sessionId);
-    const locks = getConfig().releaseStaleWriterLocks
+    const config = getConfig();
+    const locks = config.releaseStaleWriterLocks
       ? await releaseStaleWriterLocks(sessionId)
       : [];
-    return { sessionId, locks };
+    const lock = locks[0];
+
+    if (lock?.status === "live") {
+      const owned = isOwnedByCurrentHost(lock);
+      const others = externalHolders(lock);
+      const remainingOpen = openCodexSessionIds().size;
+
+      if (owned && others.length === 0) {
+        if (
+          allowAutoRestart &&
+          config.restartHostToReleaseLocks &&
+          remainingOpen === 0
+        ) {
+          await restartExtensionHost();
+          return { sessionId, locks, action: "restarted", remainingOpen };
+        }
+        return { sessionId, locks, action: "needsRestart", remainingOpen };
+      }
+
+      if (others.length > 0) {
+        return {
+          sessionId,
+          locks,
+          action: "heldByOther",
+          holders: others,
+          remainingOpen,
+        };
+      }
+
+      return { sessionId, locks, action: "unknownHolder", remainingOpen };
+    }
+
+    return {
+      sessionId,
+      locks,
+      action: lock?.status === "released" ? "released" : "none",
+    };
   } finally {
     exitingSessions.delete(sessionId);
   }
@@ -407,7 +593,7 @@ async function pickSession(placeHolder) {
     querySessions(database),
     inspectWriterLocks(),
   ]);
-  const lockById = new Map(locks.map((lock) => [lock.id, lock.status]));
+  const lockById = new Map(locks.map((lock) => [lock.id, lock]));
   const openIds = openCodexSessionIds();
 
   return vscode.window.showQuickPick(
@@ -415,7 +601,7 @@ async function pickSession(placeHolder) {
       const lock = lockById.get(session.id);
       const marks = [
         openIds.has(session.id) ? "已打开" : null,
-        lock ? lockStatusLabel(lock) : null,
+        lock ? lockStatusLabel(lock.status) : null,
       ].filter(Boolean);
       return {
         label: String(session.label).replace(/\s+/g, " ").slice(0, 120),
@@ -424,7 +610,8 @@ async function pickSession(placeHolder) {
           .filter(Boolean)
           .join(" · "),
         sessionId: session.id,
-        lockStatus: lock || "none",
+        lockStatus: lock?.status || "none",
+        lock: lock || null,
       };
     }),
     {
@@ -446,14 +633,23 @@ async function resumeSession() {
     ) {
       await releaseStaleWriterLocks(selected.sessionId);
     } else if (selected.lockStatus === "live") {
-      const choice = await vscode.window.showWarningMessage(
-        "该 Codex 会话仍持有 writer 锁。先按标准路径退出，或仍尝试打开。",
-        "先退出再打开",
-        "仍要打开",
-      );
-      if (!choice) return;
-      if (choice === "先退出再打开") {
-        await exitSession(selected.sessionId);
+      const ownedOnlyByCurrentHost =
+        isOwnedByCurrentHost(selected.lock) &&
+        externalHolders(selected.lock).length === 0;
+      if (!ownedOnlyByCurrentHost) {
+        const others = externalHolders(selected.lock);
+        const holderText = others.length
+          ? `（${formatHolders(others)}）`
+          : "";
+        const choice = await vscode.window.showWarningMessage(
+          `该 Codex 会话的 writer 锁仍被其他进程占用${holderText}。先关闭占用端，或仍尝试打开。`,
+          "先退出再打开",
+          "仍要打开",
+        );
+        if (!choice) return;
+        if (choice === "先退出再打开") {
+          await exitSession(selected.sessionId, { allowAutoRestart: false });
+        }
       }
     }
 
@@ -472,15 +668,29 @@ async function exitCurrentOrPickedSession() {
     if (!selected) return;
 
     const result = await exitSession(selected.sessionId);
-    const lock = result.locks[0];
-    if (lock?.status === "live") {
+    if (result.action === "restarted") return;
+    if (result.action === "needsRestart") {
+      const detail =
+        result.remainingOpen > 0
+          ? `当前窗口中仍有 ${result.remainingOpen} 个其他 Codex 会话，重启扩展宿主会中断它们并释放所有 writer 锁。`
+          : "当前窗口的 Codex 进程仍持有 writer 锁，重启扩展宿主可立即释放。";
+      await promptRestartExtensionHost(`已关闭会话标签，但${detail}`);
+      return;
+    }
+    if (result.action === "heldByOther") {
       vscode.window.showWarningMessage(
-        "已关闭会话标签，但 writer 锁仍被进程占用。请确认对应 Codex 标签已关，或等待官方卸载完成。",
+        `已关闭会话标签，但 writer 锁由其他进程占用（${formatHolders(result.holders)}）。请在对应客户端或终端关闭该会话。`,
+      );
+      return;
+    }
+    if (result.action === "unknownHolder") {
+      await promptRestartExtensionHost(
+        "已关闭会话标签，但 writer 锁仍被进程占用。若由当前窗口持有，可重启扩展宿主立即释放。",
       );
       return;
     }
     vscode.window.showInformationMessage(
-      lock?.status === "released"
+      result.action === "released"
         ? "已退出 Codex 会话并释放僵尸锁"
         : "已退出 Codex 会话",
     );
@@ -498,10 +708,30 @@ async function releaseAllStaleLocks() {
       vscode.window.showInformationMessage("没有可清理的 Codex writer 锁");
       return;
     }
-    vscode.window.showInformationMessage(
-      `已释放 ${released.length} 个僵尸锁` +
-        (live.length ? `，另有 ${live.length} 个仍被占用` : ""),
-    );
+    const ownedLive = live.filter((item) => isOwnedByCurrentHost(item));
+    const otherLive = live.filter((item) => !isOwnedByCurrentHost(item));
+    const summary = `已释放 ${released.length} 个僵尸锁`;
+
+    if (ownedLive.length > 0) {
+      const otherNote = otherLive.length
+        ? `，另有 ${otherLive.length} 个由其他进程占用`
+        : "";
+      await promptRestartExtensionHost(
+        `${summary}；另有 ${ownedLive.length} 个 writer 锁由当前窗口的 Codex 进程持有${otherNote}。重启扩展宿主可立即释放。`,
+      );
+      return;
+    }
+
+    if (otherLive.length > 0) {
+      const holders = otherLive.flatMap((item) => externalHolders(item));
+      const holderNote = holders.length ? `（${formatHolders(holders)}）` : "";
+      vscode.window.showWarningMessage(
+        `${summary}，另有 ${otherLive.length} 个由其他进程占用${holderNote}`,
+      );
+      return;
+    }
+
+    vscode.window.showInformationMessage(summary);
   } catch (error) {
     vscode.window.showErrorMessage(`无法清理 Codex 会话锁：${error.message}`);
   }
@@ -518,9 +748,19 @@ function onTabsClosed(event) {
 
   for (const sessionId of closedIds) {
     if (openCodexSessionIds().has(sessionId)) continue;
-    exitSession(sessionId, { closeEditors: false }).catch((error) => {
-      vscode.window.showErrorMessage(`无法退出 Codex 会话：${error.message}`);
-    });
+    exitSession(sessionId, { closeEditors: false })
+      .then((result) => {
+        if (result.action === "needsRestart") {
+          const detail =
+            result.remainingOpen > 0
+              ? `当前窗口中仍有 ${result.remainingOpen} 个其他 Codex 会话，重启扩展宿主会中断它们并释放该 writer 锁。`
+              : "当前窗口的 Codex 进程仍持有该会话的 writer 锁，重启扩展宿主可立即释放。";
+          return promptRestartExtensionHost(detail);
+        }
+      })
+      .catch((error) => {
+        vscode.window.showErrorMessage(`无法退出 Codex 会话：${error.message}`);
+      });
   }
 }
 
@@ -555,6 +795,10 @@ async function activate(context) {
       `无法清理旧的共享 Codex daemon 配置：${error.message}`,
     );
   }
+
+  if (getConfig().releaseStaleWriterLocks) {
+    releaseStaleWriterLocks().catch(() => {});
+  }
 }
 
 module.exports = {
@@ -564,6 +808,8 @@ module.exports = {
   isLegacySharedDaemonExecutable,
   migrateLegacySharedDaemonConfig,
   querySessions,
+  releaseAllStaleLocks,
   releaseStaleWriterLocks,
+  restartExtensionHost,
   resumeSession,
 };
