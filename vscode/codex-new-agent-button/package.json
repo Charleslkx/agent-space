@@ -2,7 +2,7 @@
   "name": "codex-new-agent-button",
   "displayName": "Codex New Agent Button",
   "description": "Adds New Codex Agent and session history buttons to the editor title bar.",
-  "version": "0.0.14",
+  "version": "0.0.15",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -65,6 +65,11 @@
           "type": "boolean",
           "default": true,
           "description": "Delete Codex thread-writer lock files that no process still holds. Live locks are left untouched."
+        },
+        "codexNewAgentButton.restartHostToReleaseLocks": {
+          "type": "boolean",
+          "default": true,
+          "description": "When a closed Codex session's writer lock is still held by the current window's Codex app-server and no other Codex tabs remain open, restart the extension host to release it."
         }
       }
     },

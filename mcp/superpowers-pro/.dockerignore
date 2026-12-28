@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.git/
+tests/
+evals/
+.env
+.redis.env
+
+deploy/.python-candidate-*
+deploy/python/.venv/
+deploy/python.backup-*/

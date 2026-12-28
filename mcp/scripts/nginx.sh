@@ -6,16 +6,14 @@ mode=${2:-render}
 domain=${DOMAIN:?set DOMAIN to the full public hostname}
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 [[ ${#domain} -le 253 && "$domain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]] || fail 'invalid DOMAIN: use a lowercase hostname without scheme, port or path'
-case "$service" in brave-search-mcp|firecrawl-mcp|exa-mcp|lark-cli-mcp|lark-doc|colab-cli-mcp) ;; *) fail 'unknown service' ;; esac
+case "$service" in brave-search-pro|firecrawl-pro|exa-pro|lark-cli-pro|lark-doc-pro|colab-cli-mcp|superpowers-pro) ;; *) fail 'unknown service' ;; esac
 case "$mode" in render|bootstrap|tls) ;; *) fail 'mode must be render, bootstrap or tls' ;; esac
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-stem=$service
-[ "$service" != lark-cli-mcp ] || stem=lark-mcp
 suffix=.nginx.conf
 [ "$mode" != bootstrap ] || suffix=.bootstrap.nginx.conf
 render() {
   # Replace the complete Lark hostname first. Do not substitute nginx's $variables.
-  sed -e "s/lark\.YOUR_BASE_DOMAIN/$domain/g" -e "s/YOUR_DOMAIN/$domain/g" "$root/$service/deploy/$stem$suffix"
+  sed -e "s/lark\.YOUR_BASE_DOMAIN/$domain/g" -e "s/YOUR_DOMAIN/$domain/g" "$root/$service/deploy/$service$suffix"
 }
 if [ "$mode" = render ]; then render; exit; fi
 [ "$EUID" -eq 0 ] || fail 'install modes require root'

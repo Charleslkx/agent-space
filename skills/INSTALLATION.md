@@ -14,6 +14,7 @@
 | `copilot-notify-hook` | Copilot CLI | 飞书通知；Python，原生通知由客户端处理 |
 | `opencode-notify-hook` | OpenCode | 完成／权限通知；插件运行时，配置脚本需 Python |
 | `codex-usage-status` | Codex | 只读账户用量；Python 和可用的 Codex CLI |
+| `codex-quota-monitor` | Codex | 5 小时额度轮询、原会话自动恢复和退出回执，需 Python、tmux 和支持 `exec resume --json` 的 Codex CLI。见 [Skill](codex-quota-monitor/SKILL.md) |
 | `obsidian-vault-governance` | 支持 Skills 的客户端 | Obsidian 知识库规范；无额外运行依赖 |
 
 部署输入为：目标客户端、Skill 名称、用户级或项目级作用域、安装源路径。通知另需决定本地／飞书通道；飞书输入为自建应用、目标会话 `chat_id`、品牌和应用凭据。所有 `your-*`、`/path/to/...` 均为待替换占位符。

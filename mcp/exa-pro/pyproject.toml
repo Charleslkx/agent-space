@@ -1,0 +1,12 @@
+[project]
+name = "exa-pro"
+version = "0.1.0"
+description = "OAuth-protected Streamable HTTP passthrough for the official Exa MCP server"
+requires-python = ">=3.11"
+dependencies = [
+  "fastmcp",
+  "py-key-value-aio[redis]",
+]
+
+[tool.uv]
+package = false

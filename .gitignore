@@ -264,12 +264,12 @@ Desktop.ini
 # uv.lock, package-lock.json, shared editor configs and *.vsix remain trackable.
 
 # Per-deployment CLI version snapshot (created at first install)
-/mcp/lark-cli-mcp/deploy/lark-cli.version
-/mcp/lark-cli-mcp/deploy/.lark-cli-version.*
+/mcp/lark-cli-pro/deploy/lark-cli.version
+/mcp/lark-cli-pro/deploy/.lark-cli-version.*
 
 # Local first-install release records for other MCP CLIs
-/mcp/brave-search-mcp/deploy/brave-cli.version
-/mcp/firecrawl-mcp/deploy/firecrawl-cli.version
+/mcp/brave-search-pro/deploy/brave-cli.version
+/mcp/firecrawl-pro/deploy/firecrawl-cli.version
 /mcp/*/deploy/.lark-cli-version.*
 
 # Per-host resolved Python application dependencies
@@ -279,3 +279,6 @@ Desktop.ini
 
 # Deployment-managed interpreters are not distributed source
 /mcp/python/
+
+# Local Qoder editor state
+.qoder/
