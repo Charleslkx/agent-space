@@ -170,6 +170,23 @@ def _build_synthetic_catalog(
 
 
 class BaseUrlTests(unittest.TestCase):
+    def test_rejects_invalid_oauth_origins(self):
+        for value in (
+            "https://example.com?mode=test",
+            "https://example.com#fragment",
+            "https://user@example.com",
+            "https://example.com:99999",
+            "https://:443",
+            "https://example.com/;params",
+            "https://example.com//",
+            "https://example.com:",
+            "https://example.com:0",
+            "https://exam\tple.com",
+        ):
+            with self.subTest(value=value), patch.dict(os.environ, {MODULE.BASE_URL_ENV: value}):
+                with self.assertRaisesRegex(RuntimeError, "HTTPS origin"):
+                    MODULE._base_url()
+
     def test_accepts_https_origin(self):
         with patch.dict(os.environ, BASE_ENV, clear=True):
             self.assertEqual(MODULE._base_url(), "https://superpowers.example.com")

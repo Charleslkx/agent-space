@@ -157,8 +157,8 @@ def send_webhook(message_card: dict) -> bool:
         payload["sign"] = base64.b64encode(
             hmac.new(f"{timestamp}\n{secret}".encode(), digestmod=hashlib.sha256).digest()
         ).decode()
-    post(url, payload)
-    return True
+    result = post(url, payload)
+    return result.get("code", result.get("StatusCode")) == 0
 
 
 def main() -> None:

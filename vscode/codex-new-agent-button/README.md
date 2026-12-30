@@ -5,7 +5,7 @@
 ## 1. 安装与使用
 
 ```bash
-code --install-extension ./codex-new-agent-button-0.0.15.vsix
+code --install-extension ./codex-new-agent-button-0.0.16.vsix
 ```
 
 命令在本目录执行；远程工作区需在实际运行扩展的宿主安装。当前包版本以 `package.json` 为准。

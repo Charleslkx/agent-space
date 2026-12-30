@@ -511,13 +511,19 @@ def _github_users() -> frozenset[str]:
 
 
 def _base_url() -> str:
-    base_url = _required(BASE_URL_ENV).rstrip("/")
-    parsed = urlparse(base_url)
+    base_url = _required(BASE_URL_ENV).removesuffix("/")
+    try:
+        parsed = urlparse(base_url)
+        port = parsed.port
+    except ValueError as error:
+        raise RuntimeError(f"{BASE_URL_ENV} has an invalid host or port") from error
     if (
-        parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-        or parsed.path or parsed.query or parsed.fragment
+        not parsed.hostname or parsed.username is not None or port == 0 or parsed.netloc.endswith(":")
+        or parsed.path or parsed.params or "?" in base_url or "#" in base_url or "\\" in base_url
         or any(char.isspace() for char in base_url)
     ):
+        raise RuntimeError(f"{BASE_URL_ENV} must be an origin without a path")
+    if parsed.scheme != "https":
         raise RuntimeError(f"{BASE_URL_ENV} must be an HTTPS origin without a path")
     return base_url
 

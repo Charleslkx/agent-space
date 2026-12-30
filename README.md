@@ -3,6 +3,7 @@
 ├── .gitignore
 ├── AGENTS.md
 ├── README.md
+├── REVIEW.md
 ├── mcp
 │   ├── DEPLOYMENT.md
 │   ├── README.md
@@ -22,7 +23,6 @@
 │   ├── claude-code-notify-hook
 │   ├── codex-notify-hook
 │   ├── codex-quota-monitor
-│   ├── codex-usage-status
 │   ├── copilot-notify-hook
 │   ├── cursor-notify-hook
 │   ├── obsidian-vault-governance

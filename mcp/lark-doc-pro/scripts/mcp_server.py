@@ -134,7 +134,7 @@ XML_WHITEBOARD = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 MARKDOWN_FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
-DISPLAY_FORMULA = re.compile(r"(?ms)^[ \t]*\$\$[ \t]*(?:\n)?(.*?)(?:\n)?[ \t]*\$\$[ \t]*$")
+DISPLAY_FORMULA = re.compile(r"(?ms)^[ \t]*\$\$[ \t]*(?:\n)?(.*?)(?:\n)?[ \t]*\$\$[ \t]*(?=\r?$)")
 INLINE_CODE = re.compile(r"(`+)(.+?)\1")
 EMPHASIS_RUN = re.compile(r"(?<!\*)\*{1,2}(?!\*)")
 BLOCK_TAG = re.compile(
@@ -144,7 +144,7 @@ BLOCK_TAG = re.compile(
 )
 CALLOUT_EMOJI = re.compile(r'<callout\b[^>]*?\bemoji="([^"]+)"')
 # "## 1. Title", "### 1.2 Title"; a bare "## 2024 年" has no dot and is left alone.
-NUMBERED_HEADING = re.compile(r"(?m)^(#{1,9})[ \t]+\d+\.(?:\d+\.?)*[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+NUMBERED_HEADING = re.compile(r"(?m)^(#{1,9})[ \t]+\d+\.(?:\d+\.?)*[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*(?=\r?$)")
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 RESTART_CONFIRMATION = "RESTART_LARK_DOC_MCP"
 RESTART_WORKER = PROJECT_ROOT / "scripts" / "restart_mcp_worker.py"
@@ -230,10 +230,10 @@ def _auto_number_headings(prose: str, *, document_start: bool) -> str:
 
     The leading H1 of a document becomes its title, so it is left alone.
     """
-    first_line = prose.lstrip("\n").split("\n", 1)[0] if document_start else None
+    title_start = len(prose) - len(prose.lstrip("\r\n")) if document_start else None
 
     def replace(match: re.Match[str]) -> str:
-        if match.group(0) == first_line and len(match.group(1)) == 1:
+        if match.start() == title_start and len(match.group(1)) == 1:
             return match.group(0)
         level = len(match.group(1))
         return f'<h{level} seq="auto">{_inline_markdown_to_xml(match.group(2))}</h{level}>'
@@ -269,7 +269,7 @@ def _map_prose(content: str, convert) -> str:
             output.append(convert("".join(prose), not output))
             prose.clear()
             marker = match.group(1)
-            closing = re.compile(rf"^[ ]{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}[ \t]*$")
+            closing = re.compile(rf"^[ ]{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}[ \t]*(?=\r?$)")
             output.append(line)
         else:
             prose.append(line)
@@ -756,6 +756,27 @@ class _ConfidentialAuthMethodsMetadata:
 
         await self.app(scope, receive, capture)
 
+
+def _base_url(*, allow_loopback_http: bool = False) -> str:
+    base_url = os.environ.get(BASE_URL_ENV, "").strip().removesuffix("/")
+    try:
+        parsed = urlparse(base_url)
+        port = parsed.port
+    except ValueError as error:
+        raise RuntimeError(f"{BASE_URL_ENV} has an invalid host or port") from error
+    if (
+        not parsed.hostname or parsed.username is not None or port == 0 or parsed.netloc.endswith(":")
+        or parsed.path or parsed.params or "?" in base_url or "#" in base_url or "\\" in base_url
+        or any(char.isspace() for char in base_url)
+    ):
+        raise RuntimeError(f"{BASE_URL_ENV} must be an origin without a path")
+    if parsed.scheme != "https" and not (
+        allow_loopback_http and parsed.scheme == "http" and _is_loopback(parsed.hostname)
+    ):
+        raise RuntimeError(f"{BASE_URL_ENV} must use https")
+    return base_url
+
+
 def _auth_provider(mode: str = AUTH_MODE):
     if mode == "github":
         names = (
@@ -767,10 +788,7 @@ def _auth_provider(mode: str = AUTH_MODE):
             missing.append(f"{GITHUB_USERS_ENV} (or legacy {GITHUB_USER_ENV})")
         if missing:
             raise RuntimeError(f"GitHub OAuth requires: {', '.join(missing)}")
-        base_url = os.environ[BASE_URL_ENV].rstrip("/")
-        parsed = urlparse(base_url)
-        if parsed.scheme != "https" or not parsed.netloc or parsed.path:
-            raise RuntimeError(f"{BASE_URL_ENV} must be an HTTPS origin without a path")
+        base_url = _base_url()
         return _OriginCompatibleGitHubProvider(
             client_id=os.environ[GITHUB_CLIENT_ID_ENV],
             client_secret=os.environ[GITHUB_CLIENT_SECRET_ENV],
@@ -2442,18 +2460,7 @@ def _validate_plain_filename(filename: str) -> str:
 
 
 def _media_upload_base_url() -> str:
-    base_url = os.environ.get(BASE_URL_ENV, "").strip().rstrip("/")
-    if not base_url:
-        raise RuntimeError(f"{BASE_URL_ENV} must be configured to issue media upload URLs")
-    parsed = urlparse(base_url)
-    if not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
-        raise RuntimeError(f"{BASE_URL_ENV} must be an origin without a path")
-    if parsed.scheme == "http":
-        if not parsed.hostname or not _is_loopback(parsed.hostname):
-            raise RuntimeError(f"{BASE_URL_ENV} must use https for non-loopback hosts")
-    elif parsed.scheme != "https":
-        raise RuntimeError(f"{BASE_URL_ENV} must use https")
-    return base_url
+    return _base_url(allow_loopback_http=True)
 
 
 def _remove_upload_dir(payload_dir: Path | None) -> None:

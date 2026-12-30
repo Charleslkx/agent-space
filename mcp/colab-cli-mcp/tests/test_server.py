@@ -26,6 +26,20 @@ import server
 
 
 class CommandTests(unittest.TestCase):
+    def test_base_url_requires_https_origin(self):
+        for authority in ("example.com?x=1", "example.com#fragment", "user@example.com",
+                          "example.com:invalid", "example.com//", "example.com?"):
+            with self.subTest(authority=authority), patch.dict(os.environ, {
+                server.BASE_URL_ENV: "https://" + authority,
+            }), self.assertRaises(RuntimeError):
+                server._base_url()
+
+    def test_quoted_credential_assignments_are_masked(self):
+        for assignment in ('access_token="example"', "client_secret = 'example'", 'token=example',
+                           '"token":\n"example"'):
+            with self.subTest(assignment=assignment):
+                self.assertNotIn("example", cli._SECRET.sub(r"\1[redacted]", assignment))
+
     def test_agent_guide_examples_pass_argument_validation(self):
         guide = Path(__file__).resolve().parents[1] / "AGENTS.md"
         examples = [

@@ -147,6 +147,8 @@ class ServerTest(unittest.TestCase):
         for value in (
             "http://lark.example.com", "https://mcp.example.com", "https://lark.example.com/path",
             "https://lark.example.com:443", "https://user@lark.example.com", "https://lark.example.com?x=1",
+            "https://lark.example.com:0", "https://@lark.example.com", "https://lark.example.com?",
+            "https://lark.example.com:abc", "https://lark.example.com//",
         ):
             with self.subTest(value=value), patch.dict(os.environ, {SERVER.BASE_URL_ENV: value}):
                 with self.assertRaises(RuntimeError):
@@ -186,6 +188,8 @@ class ServerTest(unittest.TestCase):
         for subcommand in SERVER.BLOCKED_APPS_COMMANDS:
             with self.subTest(subcommand=subcommand), self.assertRaises(ValueError):
                 SERVER._validate_args(["apps", subcommand], None)
+            with self.subTest(misplaced=subcommand), self.assertRaises(ValueError):
+                SERVER._validate_args(["apps", "--as", "user", subcommand], None)
 
     def test_event_consumer_must_be_bounded(self):
         with self.assertRaisesRegex(ValueError, "requires --timeout"):
@@ -245,7 +249,8 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(read["result"]["path"], "lark-doc/references/fetch.md")
 
     def test_skill_path_traversal_is_rejected(self):
-        for path in ("../secret", "/etc/passwd", "lark-doc/../secret", "lark-doc//file"):
+        for path in ("../secret", "/etc/passwd", "lark-doc/../secret", "lark-doc//file",
+                     ".", "lark-doc/./file", "./--profile=other", "./@file"):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 SERVER._validate_skill_path(path, required=True)
         with self.assertRaises(ValueError):

@@ -28,6 +28,21 @@ class PythonVersionPolicyTests(unittest.TestCase):
         for name,text in [('pyproject.toml','old project'),('uv.lock','old lock'),('uv-version.txt','0.1.2'),('installation.json',json.dumps({'python':'3.12'}))]:
             (self.record/name).write_text(text)
 
+    def test_sync_never_targets_the_callers_environment(self):
+        self.installed_record()
+        for upgrade in (False, True):
+            with self.subTest(upgrade=upgrade):
+                def run(argv, **kwargs):
+                    if 'sync' in argv:
+                        self.assertFalse('UV_PROJECT_ENVIRONMENT' in kwargs['env'])
+                        raise subprocess.CalledProcessError(1, argv)
+                    return subprocess.CompletedProcess(argv, 0, stdout='0.1.2')
+                with patch.dict(POLICY.os.environ, UV_PROJECT_ENVIRONMENT='unrelated'), \
+                     patch.object(POLICY, 'ROOT', self.root), \
+                     patch.object(POLICY, 'run', side_effect=run), \
+                     self.assertRaises(subprocess.CalledProcessError):
+                    POLICY.prepare(self.service, native=True, upgrade=upgrade)
+
     def test_existing_record_causes_no_network_or_resolver_calls(self):
         self.installed_record()
         with patch.object(POLICY,'run') as run,redirect_stdout(io.StringIO()):

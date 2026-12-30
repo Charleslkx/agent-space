@@ -95,6 +95,13 @@ class UpstreamUrlTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 MODULE._upstream_url()
 
+    def test_rejects_upstream_delimiters_that_swallow_tool_selection(self):
+        for suffix in ("#fragment", "?", "#"):
+            url = "https://mcp.exa.ai/mcp" + suffix
+            with self.subTest(url=url), patch.dict(os.environ, {MODULE.UPSTREAM_URL_ENV: url}):
+                with self.assertRaises(RuntimeError):
+                    MODULE._upstream_url()
+
     def test_rejects_plaintext_upstream_url(self):
         env = {**BASE_ENV, "EXA_MCP_UPSTREAM_URL": "http://mcp.exa.ai/mcp"}
         with patch.dict(os.environ, env, clear=True):
@@ -126,6 +133,23 @@ class UpstreamCredentialTests(unittest.TestCase):
 
 
 class BaseUrlTests(unittest.TestCase):
+    def test_rejects_invalid_oauth_origins(self):
+        for value in (
+            "https://example.com?mode=test",
+            "https://example.com#fragment",
+            "https://user@example.com",
+            "https://example.com:99999",
+            "https://:443",
+            "https://example.com/;params",
+            "https://example.com//",
+            "https://example.com:",
+            "https://example.com:0",
+            "https://exam\tple.com",
+        ):
+            with self.subTest(value=value), patch.dict(os.environ, {MODULE.BASE_URL_ENV: value}):
+                with self.assertRaisesRegex(RuntimeError, "HTTPS origin"):
+                    MODULE._base_url()
+
     def test_accepts_https_origin(self):
         with patch.dict(os.environ, BASE_ENV, clear=True):
             self.assertEqual(MODULE._base_url(), "https://exa.example.com")
@@ -408,7 +432,7 @@ class ProxyMirroringTests(unittest.TestCase):
             self.assertEqual(sorted(actual), ["web_fetch_exa", "web_search_exa"])
             for name, tool in expected.items():
                 self.assertEqual(actual[name].description, tool.description)
-                self.assertEqual(actual[name].inputSchema, tool.inputSchema)
+                self.assertEqual(actual[name].input_schema, tool.input_schema)
 
         asyncio.run(scenario())
 

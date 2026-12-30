@@ -587,10 +587,25 @@ def _github_users() -> frozenset[str]:
 
 
 def _base_url() -> str:
-    base_url = _required(BASE_URL_ENV).rstrip("/")
-    parsed = urlparse(base_url)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.path:
-        raise RuntimeError(f"{BASE_URL_ENV} must be an HTTPS origin without a path")
+    base_url = _required(BASE_URL_ENV).removesuffix("/")
+    message = f"{BASE_URL_ENV} must be an HTTPS origin without a path"
+    try:
+        parsed = urlparse(base_url)
+        port = parsed.port
+    except ValueError:
+        raise RuntimeError(message) from None
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or port == 0
+        or parsed.netloc.endswith(":")
+        or parsed.path
+        or parsed.params
+        or any(char.isspace() for char in base_url)
+        or any(char in base_url for char in "?#\\")
+    ):
+        raise RuntimeError(message)
     return base_url
 
 
@@ -638,13 +653,6 @@ mcp = FastMCP(
 )
 
 
-def _is_blocked_value_flag(arg: str) -> str | None:
-    for flag, reason in BLOCKED_VALUE_FLAGS.items():
-        if arg == flag or arg.startswith(f"{flag}="):
-            return reason
-    return None
-
-
 def _validate_args(args: list[str], stdin: str | None) -> None:
     if len(args) > MAX_ARGS:
         raise ValueError(f"args may contain at most {MAX_ARGS} values")
@@ -657,9 +665,10 @@ def _validate_args(args: list[str], stdin: str | None) -> None:
         if len(arg.encode()) > MAX_ARG_BYTES:
             raise ValueError(f"each argument may contain at most {MAX_ARG_BYTES} bytes")
 
-        blocked_reason = _is_blocked_value_flag(arg)
+        # Short flags can take attached values. Never echo the value in errors.
+        flag_name = arg[:2] if arg[:2] in BLOCKED_VALUE_FLAGS else arg.partition("=")[0]
+        blocked_reason = BLOCKED_VALUE_FLAGS.get(flag_name)
         if blocked_reason is not None:
-            flag_name = arg.split("=", 1)[0]
             raise ValueError(f"{flag_name} is unavailable through this MCP: {blocked_reason}")
         if arg in BLOCKED_BOOLEAN_FLAGS:
             raise ValueError(f"{arg} is unavailable through this MCP: {BLOCKED_BOOLEAN_FLAGS[arg]}")

@@ -191,6 +191,23 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(result["timed_out"])
         self.assertIsNone(result["exit_code"])
 
+    def test_rejects_invalid_oauth_origins(self):
+        for value in (
+            "https://example.com?mode=test",
+            "https://example.com#fragment",
+            "https://user@example.com",
+            "https://example.com:99999",
+            "https://:443",
+            "https://example.com/;params",
+            "https://example.com//",
+            "https://example.com:",
+            "https://example.com:0",
+            "https://exam\tple.com",
+        ):
+            with self.subTest(value=value), patch.dict(os.environ, {SERVER.BASE_URL_ENV: value}):
+                with self.assertRaisesRegex(RuntimeError, "HTTPS origin"):
+                    SERVER._base_url()
+
     def test_auth_provider_requires_https_origin(self):
         with patch.dict(os.environ, {SERVER.BASE_URL_ENV: "http://bad.example/path"}, clear=False):
             with self.assertRaisesRegex(RuntimeError, "HTTPS origin"):

@@ -22,7 +22,7 @@ class ResumeTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
+        root = Path(folder.name).resolve()
         settings = patch.multiple(monitor, ROOT=root, SESSIONS=root, STATE=root, CODEX_HOME=root, CODEX="codex")
         settings.start()
         self.addCleanup(settings.stop)
@@ -41,7 +41,8 @@ class ResumeTest(unittest.TestCase):
             f.write(json.dumps(dict(type="event_msg", payload=dict(type=kind, **data))) + "\n")
 
     def dispatch(self):
-        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+        with patch.object(monitor.shutil, "which", return_value="/usr/bin/tmux"), \
+             patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
             monitor.resume(self.path, self.ledger, self.now - 1)
             run.assert_not_called()
             monitor.resume(self.path, self.ledger, self.now)
@@ -60,7 +61,7 @@ class ResumeTest(unittest.TestCase):
             proc.wait.return_value = code
             monitor.run_resume(self.thread, self.turn)
             monitor.run_resume(self.thread, self.turn)
-            popen.assert_called_once()
+            self.assertEqual(popen.call_count, 1)
             self.assertIs(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertNotIn("CODEX_THREAD_ID", popen.call_args.kwargs["env"])
         return monitor.with_receipt(self.turn, self.record)
@@ -84,7 +85,7 @@ class ResumeTest(unittest.TestCase):
         self.append("user_message", message="cancel")
         with patch.object(subprocess, "Popen") as popen:
             monitor.run_resume(self.thread, self.turn)
-            popen.assert_not_called()
+            self.assertEqual(popen.call_count, 0)
         self.assertEqual(monitor.with_receipt(self.turn, self.record)["state"], "superseded")
 
     def test_stale_reading_blocks_launch(self):
@@ -92,7 +93,7 @@ class ResumeTest(unittest.TestCase):
         monitor.save("status.json", dict(action="RUN", checked=self.now - 800, interval=300))
         with patch.object(subprocess, "Popen") as popen:
             monitor.run_resume(self.thread, self.turn)
-            popen.assert_not_called()
+            self.assertEqual(popen.call_count, 0)
 
     def test_background_status_without_thread(self):
         window = dict(usedPercent=81, resetsAt=self.now + 300)
@@ -111,7 +112,7 @@ class ResumeTest(unittest.TestCase):
              patch.object(subprocess, "Popen") as popen:
             popen.return_value.pid = 5151
             monitor.resume(self.path, self.ledger, self.now)
-            popen.assert_called_once()
+            self.assertEqual(popen.call_count, 1)
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
             self.assertIs(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
         record = self.ledger["attempts"][self.turn]

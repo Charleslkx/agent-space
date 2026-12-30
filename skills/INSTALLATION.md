@@ -13,8 +13,8 @@
 | `cursor-notify-hook` | Cursor | 完成／异常通知；Bash、Python |
 | `copilot-notify-hook` | Copilot CLI | 飞书通知；Python，原生通知由客户端处理 |
 | `opencode-notify-hook` | OpenCode | 完成／权限通知；插件运行时，配置脚本需 Python |
-| `codex-usage-status` | Codex | 只读账户用量；Python 和可用的 Codex CLI |
-| `codex-quota-monitor` | Codex | 5 小时额度轮询、原会话自动恢复和退出回执，需 Python、tmux 和支持 `exec resume --json` 的 Codex CLI。见 [Skill](codex-quota-monitor/SKILL.md) |
+| `agy-quota-monitor` | Antigravity | 5 小时及每周额度轮询与会话恢复，需 Python 和支持 `agy usage --json` 的订阅账号，tmux 可选。见 [Skill](agy-quota-monitor/SKILL.md) |
+| `codex-quota-monitor` | Codex | 5 小时额度轮询、原会话自动恢复和退出回执，需 Python 和支持 `exec resume --json` 的 Codex CLI，tmux 可选。见 [Skill](codex-quota-monitor/SKILL.md) |
 | `obsidian-vault-governance` | 支持 Skills 的客户端 | Obsidian 知识库规范；无额外运行依赖 |
 
 部署输入为：目标客户端、Skill 名称、用户级或项目级作用域、安装源路径。通知另需决定本地／飞书通道；飞书输入为自建应用、目标会话 `chat_id`、品牌和应用凭据。所有 `your-*`、`/path/to/...` 均为待替换占位符。
@@ -47,7 +47,7 @@ bash skills/scripts/check-python.sh --runtime
 bash skills/scripts/check-python.sh --setup
 ```
 
-独立 Skill 使用随包 `scripts/check-python.sh`，详细步骤见其 `references/installation.md`。`--runtime` 验证 Python 3.10+ 与标准库；`--setup` 实际创建临时虚拟环境并验证环境内 pip，不要求系统 pip。已有 SDK 环境还须运行该解释器的 `-m pip --version`。缺失时先按上节安装系统依赖，修复后重跑，未通过不写配置或发起应用创建。
+独立通知 Skill 使用随包 `scripts/check-python.sh`，详细步骤见其 `references/installation.md`。`--runtime` 验证 Python 3.10+ 与标准库；`--setup` 实际创建临时虚拟环境并验证环境内 pip，不要求系统 pip。已有 SDK 环境还须运行该解释器的 `-m pip --version`。缺失时先按上节安装系统依赖，修复后重跑，未通过不写配置或发起应用创建。
 
 本仓库 Skill 不要求全局 uv；自定义流程确需 uv／uvx 时，先执行 `bash skills/scripts/check-python.sh --uv`，缺失则按 [uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/)安装，并验证实际客户端子进程的 PATH。预检不升级既有解释器或工具。纯 Markdown Skill 跳过 Python 检查。
 
@@ -71,7 +71,7 @@ python3 skills/scripts/install_skill.py --skill codex-notify-hook --agent codex 
 
 二选一，避免同名 Skill 重复发现。安装器不修改 hook、客户端设置、飞书应用或凭据；排除环境文件、密钥、缓存和运行数据，不接受指向私人工作区的分发软链接。已有同名目录默认拒绝覆盖。
 
-只获得单个 Skill 文件夹时，按其 `references/installation.md` 手工复制；完整保留 `scripts/`、`references/`、`agents/` 和依赖文件。自定义客户端配置根目录时按实际路径安装并修改注册命令，不假定默认路径仍生效。
+只获得单个 Skill 文件夹时，按其 `SKILL.md` 和随附的安装说明手工复制；完整保留 `scripts/`、`references/`、`agents/` 和依赖文件。自定义客户端配置根目录时按实际路径安装并修改注册命令，不假定默认路径仍生效。
 
 ## 4. 配置与验收
 

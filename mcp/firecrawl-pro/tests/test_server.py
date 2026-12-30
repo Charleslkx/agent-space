@@ -142,6 +142,13 @@ class ServerTest(unittest.TestCase):
         # inline JSON equivalents remain allowed
         SERVER._validate_args(["scrape", "https://x", "--schema", '{"a":1}'], None)
 
+    def test_rejects_attached_short_flag_values_without_echoing_them(self):
+        for flag in ("-o", "-k"):
+            with self.subTest(flag=flag):
+                with self.assertRaises(ValueError) as error:
+                    SERVER._validate_args(["scrape", "https://example.com", flag + "example-value"], None)
+                self.assertNotIn("example-value", str(error.exception))
+
     def test_flag_values_are_not_mistaken_for_the_subcommand(self):
         SERVER._validate_args(["scrape", "--format", "map"], None)
         SERVER._validate_args(["crawl", "https://x", "--sitemap", "search"], None)
@@ -262,29 +269,31 @@ class ServerTest(unittest.TestCase):
 
     def test_workdir_is_removed_after_the_call(self):
         with tempfile.TemporaryDirectory() as directory:
-            fake = write_fake_cli(directory, "pwd > /tmp/observed-workdir\n")
+            fake = write_fake_cli(directory, "pwd\n")
             with patch.dict(os.environ, {
                 "FIRECRAWL_MCP_CLI_PATH": str(fake),
                 "FIRECRAWL_API_KEY": "firecrawl-key",
                 "FIRECRAWL_MCP_UPDATE_CHECK": "0",
             }, clear=False):
-                SERVER.firecrawl_cli(["search", "query"])
-            observed = Path("/tmp/observed-workdir").read_text().strip()
-            Path("/tmp/observed-workdir").unlink()
-        self.assertFalse(Path(observed).exists())
+                result = SERVER.firecrawl_cli(["search", "query"])
+            self.assertFalse(result["timed_out"])
+            observed = Path(result["stdout"].strip())
+            self.assertTrue(observed.is_absolute())
+            self.assertFalse(observed.exists())
 
     def test_workdir_is_removed_even_on_timeout(self):
         with tempfile.TemporaryDirectory() as directory:
-            fake = write_fake_cli(directory, "pwd > /tmp/observed-workdir-timeout\nsleep 2\n")
+            fake = write_fake_cli(directory, "pwd\nexec sleep 2\n")
             with patch.object(SERVER, "TIMEOUT_SECONDS", 0.5), patch.dict(os.environ, {
                 "FIRECRAWL_MCP_CLI_PATH": str(fake),
                 "FIRECRAWL_API_KEY": "firecrawl-key",
                 "FIRECRAWL_MCP_UPDATE_CHECK": "0",
             }, clear=False):
-                SERVER.firecrawl_cli(["crawl", "https://example.com"])
-            observed = Path("/tmp/observed-workdir-timeout").read_text().strip()
-            Path("/tmp/observed-workdir-timeout").unlink()
-        self.assertFalse(Path(observed).exists())
+                result = SERVER.firecrawl_cli(["crawl", "https://example.com"])
+            self.assertTrue(result["timed_out"])
+            observed = Path(result["stdout"].strip())
+            self.assertTrue(observed.is_absolute())
+            self.assertFalse(observed.exists())
 
     def test_firecrawl_skill_returns_content_and_rejects_unknown_names(self):
         text = SERVER.firecrawl_skill("overview")
@@ -292,6 +301,23 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(SERVER.firecrawl_skill(), text)
         with self.assertRaises(ValueError):
             SERVER.firecrawl_skill("nonexistent")
+
+    def test_rejects_invalid_oauth_origins(self):
+        for value in (
+            "https://example.com?mode=test",
+            "https://example.com#fragment",
+            "https://user@example.com",
+            "https://example.com:99999",
+            "https://:443",
+            "https://example.com/;params",
+            "https://example.com//",
+            "https://example.com:",
+            "https://example.com:0",
+            "https://exam\tple.com",
+        ):
+            with self.subTest(value=value), patch.dict(os.environ, {SERVER.BASE_URL_ENV: value}):
+                with self.assertRaisesRegex(RuntimeError, "HTTPS origin"):
+                    SERVER._base_url()
 
     def test_auth_provider_requires_https_origin(self):
         with patch.dict(os.environ, {SERVER.BASE_URL_ENV: "http://bad.example/path"}, clear=False):

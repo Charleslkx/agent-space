@@ -139,6 +139,24 @@ def _services_under_test():
 
 
 class RegistrationTests(unittest.TestCase):
+    def test_public_origin_contract(self):
+        for service in _services_under_test():
+            with self.subTest(service=service):
+                try:
+                    module = _load(service)
+                except ImportError as error:
+                    if os.environ.get('MCP_SERVICE'):
+                        raise
+                    self.skipTest(f'{service} dependencies are not installed: {error}')
+                origin = _base_url(service)
+                with patch.dict(os.environ, {module.BASE_URL_ENV: origin + '/'}):
+                    self.assertEqual(module._base_url(), origin)
+                for suffix in ('//', '/path', '/;params', '?', '#', ':', ':0', ':65536', ' bad'):
+                    with self.subTest(suffix=suffix), \
+                            patch.dict(os.environ, {module.BASE_URL_ENV: origin + suffix}), \
+                            self.assertRaises(RuntimeError):
+                        module._base_url()
+
     def test_registration_metadata_and_token_auth(self):
         for service in _services_under_test():
             with self.subTest(service=service):

@@ -26,10 +26,7 @@ from pathlib import Path
 database = Path(sys.argv[1])
 query = sys.argv[2]
 uri = database.resolve().as_uri() + "?mode=ro"
-try:
-    con = sqlite3.connect(uri, uri=True)
-except sqlite3.Error:
-    con = sqlite3.connect(str(database))
+con = sqlite3.connect(uri, uri=True)
 con.row_factory = sqlite3.Row
 print(json.dumps([dict(row) for row in con.execute(query)]))
 `;
@@ -515,7 +512,7 @@ async function closeCodexEditors(sessionId) {
       if (id && (!sessionId || id === sessionId)) tabs.push(tab);
     }
   }
-  if (tabs.length > 0) await vscode.window.tabGroups.close(tabs, true);
+  return tabs.length === 0 || vscode.window.tabGroups.close(tabs, true);
 }
 
 async function exitSession(
@@ -528,7 +525,9 @@ async function exitSession(
 
   exitingSessions.add(sessionId);
   try {
-    if (closeEditors) await closeCodexEditors(sessionId);
+    if (closeEditors && !(await closeCodexEditors(sessionId))) {
+      return { sessionId, locks: [], action: "cancelled" };
+    }
     const config = getConfig();
     const locks = config.releaseStaleWriterLocks
       ? await releaseStaleWriterLocks(sessionId)
@@ -648,7 +647,8 @@ async function resumeSession() {
         );
         if (!choice) return;
         if (choice === "先退出再打开") {
-          await exitSession(selected.sessionId, { allowAutoRestart: false });
+          const result = await exitSession(selected.sessionId, { allowAutoRestart: false });
+          if (result.action === "cancelled" || result.action === "skipped") return;
         }
       }
     }
@@ -668,7 +668,7 @@ async function exitCurrentOrPickedSession() {
     if (!selected) return;
 
     const result = await exitSession(selected.sessionId);
-    if (result.action === "restarted") return;
+    if (["restarted", "cancelled", "skipped"].includes(result.action)) return;
     if (result.action === "needsRestart") {
       const detail =
         result.remainingOpen > 0

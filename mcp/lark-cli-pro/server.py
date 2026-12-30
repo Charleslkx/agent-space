@@ -15,8 +15,7 @@ import tempfile
 import threading
 import time
 import urllib.request
-from pathlib import Path, PurePosixPath
-from urllib.parse import urlparse
+from pathlib import Path
 
 from cryptography.fernet import Fernet
 from fastmcp import FastMCP
@@ -548,13 +547,10 @@ def _github_users() -> frozenset[str]:
 
 
 def _base_url() -> str:
-    base_url = _required(BASE_URL_ENV).rstrip("/")
-    parsed = urlparse(base_url)
-    hostname = parsed.hostname or ""
-    valid_hostname = re.fullmatch(r"lark\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", hostname)
-    if (
-        parsed.scheme != "https" or not valid_hostname or parsed.username or parsed.password or parsed.port
-        or parsed.path or parsed.params or parsed.query or parsed.fragment
+    base_url = _required(BASE_URL_ENV).removesuffix("/")
+    if not re.fullmatch(
+        r"https://lark\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}",
+        base_url, re.IGNORECASE | re.ASCII,
     ):
         raise RuntimeError(f"{BASE_URL_ENV} must be an HTTPS origin using lark.<base-domain> without a port or path")
     return base_url
@@ -661,6 +657,8 @@ def _validate_args(args: list[str], stdin: str | None) -> None:
         raise ValueError(f"'{command}' is unavailable: {BLOCKED_COMMANDS[command]}")
     subcommand = args[1] if len(args) > 1 and not args[1].startswith("-") else None
 
+    if command == "apps" and subcommand is None and args[1:] not in ([], ["-h"], ["--help"]):
+        raise ValueError("apps requires its subcommand as args[1]; flags may not precede it")
     if command == "apps" and subcommand in BLOCKED_APPS_COMMANDS:
         raise ValueError(f"'{command} {subcommand}' is unavailable because it changes server-local state")
     if command == "event":
@@ -684,8 +682,6 @@ def _validate_skill_path(path: str | None, required: bool = False) -> str | None
             raise ValueError("path is required when action='read'")
         return None
     value = path.strip().replace("\\", "/")
-    if "//" in value:
-        raise ValueError("path must not contain empty segments")
     # This path goes straight into argv. Without these two checks a "path" of
     # --profile=x or -o injects a flag -- including ones _validate_args exists
     # to block -- because lark_cli_skill never routes through _validate_args.
@@ -693,10 +689,9 @@ def _validate_skill_path(path: str | None, required: bool = False) -> str | None
         raise ValueError("path must not start with '-'; it is a skill path, not a flag")
     if value.startswith("@"):
         raise ValueError("path must not start with '@'; server-local @files are unavailable")
-    parsed = PurePosixPath(value)
-    if parsed.is_absolute() or any(part in {"", ".", ".."} for part in parsed.parts):
+    if any(part in {"", ".", ".."} for part in value.split("/")):
         raise ValueError("path must be a relative skill path without '.', '..', or empty segments")
-    return str(parsed)
+    return value
 
 
 def _cli_path() -> str:

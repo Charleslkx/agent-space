@@ -27,7 +27,7 @@ _SESSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _PACKAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.!+<>=~,*\[\]-]{0,255}")
 _SECRET = re.compile(
     r"(?i)((?<![\w-])(?:[\w-]*token|client_secret)"
-    r"(?:=|%3D|[\"']?\s*:\s*[\"']?)|\b(?:Bearer|Basic)\s+)[^\s&\"',)<>]+"
+    r"[\"']?\s*(?:=|%3D|:)\s*[\"']?|\b(?:Bearer|Basic)\s+)[^\s&\"',)<>]+"
 )
 _S = {"-s": "--session", "--session": "--session"}
 _HARDWARE = {"--gpu": "--gpu", "--tpu": "--tpu", "--high-mem": None}

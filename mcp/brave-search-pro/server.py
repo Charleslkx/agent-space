@@ -532,10 +532,25 @@ def _github_users() -> frozenset[str]:
 
 
 def _base_url() -> str:
-    base_url = _required(BASE_URL_ENV).rstrip("/")
-    parsed = urlparse(base_url)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.path:
-        raise RuntimeError(f"{BASE_URL_ENV} must be an HTTPS origin without a path")
+    base_url = _required(BASE_URL_ENV).removesuffix("/")
+    message = f"{BASE_URL_ENV} must be an HTTPS origin without a path"
+    try:
+        parsed = urlparse(base_url)
+        port = parsed.port
+    except ValueError:
+        raise RuntimeError(message) from None
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or port == 0
+        or parsed.netloc.endswith(":")
+        or parsed.path
+        or parsed.params
+        or any(char.isspace() for char in base_url)
+        or any(char in base_url for char in "?#\\")
+    ):
+        raise RuntimeError(message)
     return base_url
 
 

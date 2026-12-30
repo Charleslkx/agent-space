@@ -11,6 +11,17 @@ with patch.dict(os.environ, LARK_MCP_AUTH_MODE="none", LARK_MCP_BASE_URL="https:
 
 
 class BatchPushTests(unittest.TestCase):
+    def test_windows_line_endings_after_fence(self):
+        code = "```md\r\n## 1. Example\r\n```\r\n"
+        content = code + "## 2. Heading\r\n$$x$$\r\n"
+        self.assertEqual(server._render(content, "markdown"), code +
+                         '<h2 seq="auto">Heading</h2>\r\n<p align="center"><latex>x</latex></p>\r\n')
+
+    def test_repeated_title_is_only_exempt_at_document_start(self):
+        content = "# 1. Title\n\n# 1. Title"
+        self.assertEqual(server._render(content, "markdown", document_start=True),
+                         '# 1. Title\n\n<h1 seq="auto">Title</h1>')
+
     def setUp(self):
         self.docs = [{"doc": doc, "content": "text"} for doc in "abc"]
         self.calls = []

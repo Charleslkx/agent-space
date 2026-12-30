@@ -55,7 +55,7 @@ class InstallationTests(unittest.TestCase):
             source = Path(tmp)/'source'/'example-skill'
             source.mkdir(parents=True)
             for name in ['SKILL.md', '.env', '.env.production', 'feishu-agent.env', 'private.key', 'auth.token',
-                         'feishu-agent.env.bak', 'auth.json', 'state.sqlite-wal', 'requirements-setup.txt', '.env.example']:
+                         'feishu-agent.env.bak', '.feishu-env-staging', '.apikey.staging', 'auth.json', 'state.sqlite-wal', 'requirements-setup.txt', '.env.example']:
                 (source/name).write_text('test fixture')
             (source/'.venv').mkdir()
             (source/'.venv/python').symlink_to(sys.executable)
@@ -82,6 +82,27 @@ class InstallationTests(unittest.TestCase):
             with patch.object(Path, 'rename', fail_switch), self.assertRaises(OSError):
                 INSTALLER.install(source, parent, True)
             self.assertEqual((target/'SKILL.md').read_text(), 'new')
+
+    def test_symlinked_skill_root_and_backup_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root/'example'
+            source.mkdir()
+            (source/'SKILL.md').write_text('old')
+            alias = root/'alias'
+            alias.symlink_to(source)
+            parent = root/'client'/'skills'
+            with self.assertRaises(ValueError):
+                INSTALLER.install(alias, parent)
+            target = INSTALLER.install(source, parent)
+            (source/'SKILL.md').write_text('new')
+            unrelated = root/'unrelated'
+            unrelated.mkdir()
+            (parent.parent/'skill-backups').symlink_to(unrelated)
+            with self.assertRaises(ValueError):
+                INSTALLER.install(source, parent, True)
+            self.assertEqual((target/'SKILL.md').read_text(), 'old')
+            self.assertFalse(list(unrelated.iterdir()))
 
     def test_privately_linked_sources_and_destinations_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -177,6 +198,14 @@ class FeishuSetupTests(unittest.TestCase):
                 self.assertEqual(SETUP.configure_manually(args,{'agent':'Test'},target),0)
             self.assertNotIn('your-test-secret',out.getvalue())
             self.assertEqual(SETUP.read_env(target)['FEISHU_APP_SECRET'],'your-test-secret')
+
+    def test_copilot_webhook_checks_service_result(self):
+        notify = load(ROOT/'copilot-notify-hook/scripts/notify.py', 'copilot_notify')
+        with patch.dict(os.environ, {'LARK_WEBHOOK_URL':'https://example.com', 'LARK_WEBHOOK_SECRET':''}):
+            for reply, expected in [({'code': 1}, False), ({'code': 0}, True),
+                                    ({'StatusCode': 0}, True), ({}, False)]:
+                with patch.object(notify, 'post', return_value=reply):
+                    self.assertEqual(notify.send_webhook({}), expected)
 
     def test_webhook_credentials_are_hidden_and_written_privately(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(SETUP.sys.stdin,'isatty',return_value=True), patch.object(SETUP.getpass,'getpass',side_effect=['https://open.feishu.cn/open-apis/bot/v2/hook/test-webhook','test-secret']):

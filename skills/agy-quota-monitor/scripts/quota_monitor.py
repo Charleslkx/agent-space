@@ -136,7 +136,8 @@ def sample_groups(raw_groups, previous, now):
             fraction = bucket.get("remaining_fraction")
             if fraction is None:
                 raise ValueError(f"missing remaining_fraction for {key}/{window}")
-            remaining = round(float(fraction) * 100, 1)
+            fraction = float(fraction)
+            remaining = fraction * 100
             reset = parse_iso_epoch(bucket.get("reset_time"))
             if not 0 <= remaining <= 100:
                 raise ValueError(f"invalid remaining_fraction for {key}/{window}")
@@ -144,7 +145,7 @@ def sample_groups(raw_groups, previous, now):
                 raise ValueError(f"expired reset_time for {key}/{window}")
             if reset is None and remaining < 100:
                 raise ValueError(f"missing reset_time for {key}/{window}")
-            if remaining < THRESHOLD:
+            if fraction < THRESHOLD / 100:
                 hold = max(hold, reset)
             item = {
                 "id": bucket.get("id"),
@@ -161,7 +162,7 @@ def sample_groups(raw_groups, previous, now):
                 limiting = item
         if not buckets:
             raise ValueError(f"no valid buckets for {key}")
-        if hold and now >= hold and all(b["remaining_percent"] >= THRESHOLD for b in buckets.values()):
+        if hold and now >= hold:
             hold = 0
         parsed[key] = {
             "name": entry.get("name") or GROUP_LABELS.get(key, key),
@@ -283,7 +284,10 @@ def read_transcript(path):
             try:
                 event = json.loads(line)
             except ValueError:
-                continue
+                # A partial append may be a new user instruction. Wait for the next sample.
+                return None
+            if not isinstance(event, dict):
+                return None
             kind = event.get("type")
             if kind == "USER_INPUT":
                 step = event.get("step_index")
@@ -364,7 +368,8 @@ def status(conversation_id, group_override="auto"):
     print(json.dumps(view, ensure_ascii=False))
     if view.get("action") == "PAUSE" and conversation_id and info:
         summary = read_summary(str(UUID(conversation_id)))
-        if summary and summary["matches_root"] and not summary["non_top_level"] and not summary["killed"]:
+        if (summary and summary["matches_root"] and not summary["non_top_level"]
+                and not summary["parent_conversation_id"] and not summary["killed"]):
             last = info["last_event"]
             is_active = (
                 summary["status"] == "CASCADE_RUN_STATUS_RUNNING"
@@ -483,6 +488,8 @@ def run_resume(conversation_id, user_step):
                 summary
                 and summary["matches_root"]
                 and not summary["non_top_level"]
+                and not summary["parent_conversation_id"]
+                and summary["last_user_input_step_index"] <= user_step
                 and not summary["killed"]
                 and summary["status"] == "CASCADE_RUN_STATUS_IDLE"
                 and not summary["not_fully_idle"]
@@ -522,7 +529,7 @@ def run_resume(conversation_id, user_step):
                         observed = True
                         receipt.update(state="turn_observed", observed=stamp(time.time()))
                         save(record["receipt"], receipt)
-                    if observed and event_status == "SUCCESS":
+                    if observed and event_cid in (None, conversation_id) and event_status == "SUCCESS":
                         completed = True
                     if event_type in ("init", "result", "SUCCESS", "CANCELED", "FAILED", "ERROR"):
                         print(stamp(time.time()), event_type, file=log, flush=True)
@@ -629,7 +636,7 @@ def resume(candidate, state, ledger, now, group_override="auto", options=None):
     group_state = (state.get("groups") or {}).get(group_key) or {}
     if group_state.get("action") != "RUN":
         return
-    if read_transcript(path) != info:
+    if candidate["last_user_input_step_index"] > info["last_user_step"] or read_transcript(path) != info:
         return
     user_step = info["last_user_step"]
     key = checkpoint_key(cid, user_step)

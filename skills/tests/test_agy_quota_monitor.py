@@ -149,7 +149,8 @@ class AgyQuotaMonitorTest(unittest.TestCase):
         state = self.state if state is None else state
         candidates = monitor.list_project_conversations(since=self.ledger["since"])
         self.assertEqual(len(candidates), 1)
-        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+        with patch.object(monitor.shutil, "which", return_value="/usr/bin/tmux"), \
+             patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
             monitor.resume(candidates[0], state, self.ledger, self.now - 1)
             run.assert_not_called()
             monitor.resume(candidates[0], state, self.ledger, self.now)
@@ -161,10 +162,10 @@ class AgyQuotaMonitorTest(unittest.TestCase):
         self.assertEqual(self.record["state"], "dispatched")
         self.assertEqual(self.record["group"], "gemini")
 
-    def _run_worker(self, event_cid, event_status, code):
+    def _run_worker(self, event_cid, event_status, code, result_cid=None):
         events = [
             {"type": "init", "conversation_id": event_cid},
-            {"type": "result", "conversation_id": event_cid, "status": event_status},
+            {"type": "result", "conversation_id": result_cid or event_cid, "status": event_status},
         ]
         with patch.object(subprocess, "Popen") as popen:
             proc = popen.return_value.__enter__.return_value
@@ -172,7 +173,7 @@ class AgyQuotaMonitorTest(unittest.TestCase):
             proc.wait.return_value = code
             monitor.run_resume(self.cid, self.user_step)
             monitor.run_resume(self.cid, self.user_step)
-            popen.assert_called_once()
+            self.assertEqual(popen.call_count, 1)
             self.assertIs(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
             self.assertNotIn("ANTIGRAVITY_CONVERSATION_ID", popen.call_args.kwargs["env"])
         return monitor.with_receipt(self.key, self.record)
@@ -185,6 +186,34 @@ class AgyQuotaMonitorTest(unittest.TestCase):
         self.assertEqual(monitor.model_to_group("gpt-5"), "3p")
         self.assertEqual(monitor.model_to_group("gemini-helium-medium", override="3p"), "3p")
         self.assertEqual(monitor.model_to_group("claude-sonnet-5.5", override="gemini"), "gemini")
+
+    def test_threshold_uses_exact_quota_before_display_rounding(self):
+        bucket = {"window": "5h", "remaining_fraction": 0.1999,
+                  "reset_time": iso_utc(self.now + 300)}
+        groups = [{"name": "Gemini Models", "buckets": [bucket]}]
+        state = monitor.sample_groups(groups, {}, self.now)
+        self.assertEqual(state["groups"]["gemini"]["action"], "PAUSE")
+        bucket["remaining_fraction"] = 0.2
+        self.assertEqual(monitor.sample_groups(groups, {}, self.now)["groups"]["gemini"]["action"], "RUN")
+
+    def test_incomplete_transcript_cannot_resume_previous_checkpoint(self):
+        with self.transcript.open("a") as stream:
+            stream.write('{"type":"USER_INPUT",')
+        candidate = monitor.list_project_conversations()[0]
+        with patch.object(monitor, "_spawn_worker") as spawn:
+            monitor.resume(candidate, self.state, self.ledger, self.now)
+            self.assertEqual(spawn.call_count, 0)
+
+    def test_new_user_step_in_summary_supersedes_before_transcript_sync(self):
+        self._dispatch()
+        with sqlite3.connect(self.db) as con:
+            con.execute("UPDATE conversation_summaries SET last_user_input_step_index = ?",
+                        (self.user_step + 1,))
+        con.close()
+        with patch.object(subprocess, "Popen") as popen:
+            monitor.run_resume(self.cid, self.user_step)
+            self.assertEqual(popen.call_count, 0)
+        self.assertEqual(monitor.with_receipt(self.key, self.record)["state"], "superseded")
 
     def test_sample_groups_tracks_hold_per_group_and_both_windows(self):
         raw = [
@@ -259,6 +288,11 @@ class AgyQuotaMonitorTest(unittest.TestCase):
         self._dispatch()
         self.assertEqual(self._run_worker(str(uuid4()), "SUCCESS", 0)["state"], "unconfirmed")
 
+    def test_other_conversation_result_cannot_confirm_completion(self):
+        self._dispatch()
+        receipt = self._run_worker(self.cid, "SUCCESS", 0, result_cid=str(uuid4()))
+        self.assertEqual(receipt["state"], "failed")
+
     def test_nonzero_exit_is_failed(self):
         self._dispatch()
         self.assertEqual(self._run_worker(self.cid, "SUCCESS", 1)["state"], "failed")
@@ -268,7 +302,7 @@ class AgyQuotaMonitorTest(unittest.TestCase):
         self._append_event(self.user_step + 2, "USER_INPUT", "USER_EXPLICIT", "DONE", content="stop")
         with patch.object(subprocess, "Popen") as popen:
             monitor.run_resume(self.cid, self.user_step)
-            popen.assert_not_called()
+            self.assertEqual(popen.call_count, 0)
         self.assertEqual(monitor.with_receipt(self.key, self.record)["state"], "superseded")
 
     def test_stale_reading_supersedes(self):
@@ -276,7 +310,7 @@ class AgyQuotaMonitorTest(unittest.TestCase):
         monitor.save("status.json", self._make_state(checked=self.now - 800))
         with patch.object(subprocess, "Popen") as popen:
             monitor.run_resume(self.cid, self.user_step)
-            popen.assert_not_called()
+            self.assertEqual(popen.call_count, 0)
         self.assertEqual(monitor.with_receipt(self.key, self.record)["state"], "superseded")
 
     def test_subagent_is_excluded_from_candidates(self):
@@ -295,7 +329,7 @@ class AgyQuotaMonitorTest(unittest.TestCase):
              patch.object(subprocess, "Popen") as popen:
             popen.return_value.pid = 4242
             monitor.resume(candidate, self.state, self.ledger, self.now)
-            popen.assert_called_once()
+            self.assertEqual(popen.call_count, 1)
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
             self.assertIs(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
         record = self.ledger["attempts"][monitor.checkpoint_key(self.cid, self.user_step)]

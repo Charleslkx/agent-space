@@ -26,6 +26,24 @@ import mcp_server  # noqa: E402
 
 
 class MediaUploadTests(unittest.TestCase):
+    def test_only_origins_allowed_for_github_and_uploads(self):
+        env = {key: "example" for key in (
+            mcp_server.GITHUB_CLIENT_ID_ENV, mcp_server.GITHUB_CLIENT_SECRET_ENV,
+            mcp_server.GITHUB_JWT_SIGNING_KEY_ENV, mcp_server.GITHUB_USERS_ENV,
+        )}
+        with mock.patch.dict(os.environ, env), mock.patch.object(mcp_server, "_OriginCompatibleGitHubProvider"):
+            for authority in ("example.com?x=1", "example.com#fragment", "user@example.com",
+                              "example.com:invalid", "example.com//", "example.com?"):
+                os.environ[mcp_server.BASE_URL_ENV] = "https://" + authority
+                with self.subTest(authority=authority), self.assertRaises(RuntimeError):
+                    mcp_server._auth_provider("github")
+                with self.subTest(upload=authority), self.assertRaises(RuntimeError):
+                    mcp_server._media_upload_base_url()
+            os.environ[mcp_server.BASE_URL_ENV] = "http://localhost:8080/"
+            self.assertEqual(mcp_server._media_upload_base_url(), "http://localhost:8080")
+            with self.assertRaises(RuntimeError):
+                mcp_server._auth_provider("github")
+
     def setUp(self) -> None:
         self._orig_base_url = os.environ.get(mcp_server.BASE_URL_ENV)
         os.environ[mcp_server.BASE_URL_ENV] = "https://lark-doc.example.com"

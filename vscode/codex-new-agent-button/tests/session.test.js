@@ -77,6 +77,7 @@ function mockUri(raw) {
 }
 
 function loadExtension({
+  closeAllowed = true,
   openTabUris = [],
   activeTabUri = null,
   lockResults = [],
@@ -113,6 +114,7 @@ function loadExtension({
           };
         },
         async close(toClose) {
+          if (!closeAllowed) return false;
           for (const t of toClose) {
             closedTabs.push(t);
             const idx = tabs.indexOf(t);
@@ -294,4 +296,41 @@ test("resumeSession opens directly without warning when live lock is owned only 
   assert.equal(ctx.warnings.length, 0);
   assert.equal(ctx.executedCommands.length, 1);
   assert.equal(ctx.executedCommands[0][0], "vscode.openWith");
+});
+
+test("cancelled tab close stops session cleanup and resume", async () => {
+  const { exports: extension, executedCommands } = loadExtension({
+    openTabUris: ["openai-codex://route/local/sess-1"],
+    closeAllowed: false,
+    warningChoice: "先退出再打开",
+    lockResults: [{ id: "sess-1", status: "live", holders: [] }],
+  });
+  const result = await extension.exitSession("sess-1");
+  assert.equal(result.action, "cancelled");
+  assert.equal(result.locks.length, 0);
+  await extension.resumeSession();
+  assert.equal(executedCommands.length, 0);
+});
+
+test("Python fallback never creates a missing session database", async (t) => {
+  const home = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "session-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const mod = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(require.resolve("../extension.js"), "utf8"), {
+    module: mod,
+    process: { env: { CODEX_HOME: home } },
+    require(name) {
+      if (name === "vscode") return {};
+      if (name !== "node:child_process") return require(name);
+      return {
+        execFile(cmd, args, options, done) {
+          if (args.includes("-readonly")) return done({ code: "ENOENT" });
+          require(name).execFile(cmd, args, options, done);
+        },
+      };
+    },
+  });
+  const database = require("node:path").join(home, "state_1.sqlite");
+  await assert.rejects(mod.exports.querySessions(database), /unable to open database/);
+  assert.equal(fs.existsSync(database), false);
 });

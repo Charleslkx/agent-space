@@ -23,6 +23,10 @@ def run(argv, **kwargs):
 
 
 def prepare(service: Path, native=False, upgrade=False):
+    # uv sync must only manage this service's staged or recorded .venv.
+    uv_env = os.environ.copy()
+    uv_env.pop('UV_PROJECT_ENVIRONMENT', None)
+    uv_env['UV_PYTHON_INSTALL_DIR'] = str(ROOT / 'python')
     record=service/'deploy/python'
     if record.exists() and not upgrade:
         for name in ['pyproject.toml','uv.lock','uv-version.txt','installation.json']:
@@ -36,7 +40,7 @@ def prepare(service: Path, native=False, upgrade=False):
                 run([sys.executable,'-m','venv',tools])
                 run([tools/'bin/python','-m','pip','--isolated','install','--no-cache-dir','--index-url','https://pypi.org/simple','uv=='+version])
                 run([tools/'bin/uv','--version'])
-                run([tools/'bin/uv','sync','--frozen','--no-dev','--python',metadata['python'],'--project',record],env={**os.environ,'UV_PYTHON_INSTALL_DIR':str(ROOT/'python')})
+                run([tools/'bin/uv','sync','--frozen','--no-dev','--python',metadata['python'],'--project',record],env=uv_env)
         print('Reusing recorded application dependencies; no package versions changed.')
         return
     run(['bash',ROOT/'scripts/check-python.sh','--setup'],env={**os.environ,'PYTHON_BIN':sys.executable})
@@ -59,7 +63,7 @@ def prepare(service: Path, native=False, upgrade=False):
     python_store=ROOT/'python'
     python_store.mkdir(exist_ok=True,mode=0o755)
     python_store.chmod(0o755)
-    env={**os.environ,'UV_DEFAULT_INDEX':'https://pypi.org/simple','UV_INDEX_URL':'https://pypi.org/simple','UV_NO_PROGRESS':'1','UV_PYTHON_INSTALL_DIR':str(ROOT/'python')}
+    env={**uv_env,'UV_DEFAULT_INDEX':'https://pypi.org/simple','UV_INDEX_URL':'https://pypi.org/simple','UV_NO_PROGRESS':'1'}
     for name in ['UV_EXTRA_INDEX_URL','UV_INDEX','PIP_EXTRA_INDEX_URL']:
         env.pop(name,None)
     backup=None

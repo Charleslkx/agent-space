@@ -24,11 +24,14 @@ def ignore_runtime(directory, names):
     excluded = {'.venv', '__pycache__', 'node_modules', '.lark_publish', '.DS_Store', '.git',
                 '.firecrawl', '.fastmcp', 'lark-state', 'redis-data', 'auth.json', 'credentials.json'}
     return [name for name in names if name in excluded or
+            name.startswith(('.feishu-env-', '.apikey.')) or
             name.endswith(('.pyc', '.log', '.token', '.key', '.pem', '.pfx', '.p12', '.bak', '.tmp', '.sqlite', '.sqlite3', '.sqlite-wal', '.sqlite-shm', '.db', '.rdb', '.aof')) or
             (name.endswith('.env') or name.startswith('.env')) and not name.endswith('.example')]
 
 
 def install(source: Path, parent: Path, upgrade: bool = False) -> Path:
+    if source.is_symlink():
+        raise ValueError('source Skill must not be a symlink')
     source = source.resolve()
     parent = parent.expanduser().absolute()
     target = parent / source.name
@@ -52,6 +55,8 @@ def install(source: Path, parent: Path, upgrade: bool = False) -> Path:
         shutil.copytree(source, staged, ignore=ignore_runtime)
         if target.exists():
             backup_root = parent.parent / 'skill-backups'
+            if backup_root.is_symlink():
+                raise ValueError('refusing to use a symlinked backup directory')
             backup_root.mkdir(parents=True, exist_ok=True, mode=0o700)
             backup_root.chmod(0o700)
             stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
